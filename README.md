@@ -68,9 +68,8 @@ not need the dev server or a `.env` file.
 
 ## CI
 
-`.github/workflows/ci.yml` runs the API tests on each push and pull
-request. GitHub reads this file only when SiteForge is its own repository
-at the repo root.
+`.github/workflows/ci.yml` runs two jobs on each push and pull request:
+the API tests (`api-tests`) and the frontend build (`frontend-build`).
 
 ## Files
 
