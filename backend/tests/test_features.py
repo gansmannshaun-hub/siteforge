@@ -323,6 +323,203 @@ def test_billing_plans_checkout_webhook_and_limits(client, monkeypatch):
     assert client.get("/api/billing/me", headers=user["headers"]).json()["tier"] == "pro"
 
 
+def test_billing_plan_change_updates_existing_subscription(client, monkeypatch):
+    monkeypatch.setenv("STRIPE_API_KEY", "sk_test_fake123")
+    monkeypatch.setenv("APP_URL", "https://app.siteforge.test/")
+    secret = "whsec_change_secret"
+    monkeypatch.setenv("STRIPE_WEBHOOK_SECRET", secret)
+
+    user = make_user(client)
+    calls = []
+
+    def fake_stripe(method, path, data=None):
+        calls.append((method, path, data or {}))
+        if method == "POST" and path == "/customers":
+            return {"id": "cus_change_1"}
+        if method == "POST" and path == "/checkout/sessions":
+            return {"id": "cs_change_1", "url": "https://checkout.stripe.test/change"}
+        if method == "GET" and path == "/subscriptions/sub_change_1":
+            return {
+                "id": "sub_change_1",
+                "items": {"data": [{"id": "si_change_1"}]},
+            }
+        if method == "POST" and path == "/subscriptions/sub_change_1":
+            return {"id": "sub_change_1", "status": "active"}
+        if method == "POST" and path == "/billing_portal/sessions":
+            return {"url": "https://billing.stripe.test/portal"}
+        raise AssertionError(f"unexpected Stripe call {method} {path}")
+
+    monkeypatch.setattr(integrations, "stripe_request", fake_stripe)
+
+    def send_subscription_event(plan_key, tier):
+        event = {
+            "type": "customer.subscription.updated",
+            "data": {
+                "object": {
+                    "id": "sub_change_1",
+                    "customer": "cus_change_1",
+                    "status": "active",
+                    "current_period_end": int(time.time()) + 30 * 86400,
+                    "cancel_at_period_end": False,
+                    "metadata": {"plan_key": plan_key, "tier": tier},
+                }
+            },
+        }
+        payload = json.dumps(event).encode()
+        r = client.post("/api/billing/webhook", content=payload, headers=_sign(payload, secret))
+        assert r.status_code == 200, r.text
+
+    # First purchase: no subscription yet, so Checkout is used. Redirect URLs
+    # come from APP_URL, not from the browser.
+    r = client.post(
+        "/api/billing/checkout",
+        json={"plan_key": "pro_monthly", "origin_url": "https://evil.example"},
+        headers=user["headers"],
+    )
+    assert r.status_code == 200, r.text
+    form = [c for c in calls if c[1] == "/checkout/sessions"][0][2]
+    assert form["success_url"] == "https://app.siteforge.test/billing?status=success"
+    assert form["cancel_url"] == "https://app.siteforge.test/billing?status=cancelled"
+
+    portal = client.post(
+        "/api/billing/portal",
+        json={"origin_url": "https://evil.example"},
+        headers=user["headers"],
+    )
+    assert portal.status_code == 200, portal.text
+    portal_form = [c for c in calls if c[1] == "/billing_portal/sessions"][0][2]
+    assert portal_form["return_url"] == "https://app.siteforge.test/billing"
+
+    send_subscription_event("pro_monthly", "pro")
+    assert client.get("/api/billing/me", headers=user["headers"]).json()["tier"] == "pro"
+
+    # The same tier is still refused.
+    r = client.post(
+        "/api/billing/checkout", json={"plan_key": "pro_monthly"}, headers=user["headers"]
+    )
+    assert r.status_code == 409
+
+    sessions_before = len([c for c in calls if c[1] == "/checkout/sessions"])
+
+    # Upgrade Pro -> Studio updates the same subscription. No second Checkout.
+    r = client.post(
+        "/api/billing/checkout",
+        json={"plan_key": "studio_monthly"},
+        headers=user["headers"],
+    )
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["updated"] is True
+    assert body["url"] is None
+    assert body["subscription_id"] == "sub_change_1"
+    assert len([c for c in calls if c[1] == "/checkout/sessions"]) == sessions_before
+    assert len([c for c in calls if c[1] == "/customers"]) == 1
+    updates = [c for c in calls if c[0] == "POST" and c[1] == "/subscriptions/sub_change_1"]
+    assert len(updates) == 1
+    up = updates[0][2]
+    assert up["items[0][id]"] == "si_change_1"
+    assert up["items[0][price_data][unit_amount]"] == "14900"
+    assert up["items[0][price_data][recurring][interval]"] == "month"
+    assert up["proration_behavior"] == "create_prorations"
+    assert up["cancel_at_period_end"] == "false"
+    assert up["metadata[plan_key]"] == "studio_monthly"
+    assert up["metadata[tier]"] == "studio"
+
+    send_subscription_event("studio_monthly", "studio")
+    assert client.get("/api/billing/me", headers=user["headers"]).json()["tier"] == "studio"
+
+    # Downgrade Studio -> Pro also updates the same subscription.
+    r = client.post(
+        "/api/billing/checkout", json={"plan_key": "pro_monthly"}, headers=user["headers"]
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["updated"] is True
+    updates = [c for c in calls if c[0] == "POST" and c[1] == "/subscriptions/sub_change_1"]
+    assert len(updates) == 2
+    down = updates[1][2]
+    assert down["items[0][id]"] == "si_change_1"
+    assert down["items[0][price_data][unit_amount]"] == "4900"
+    assert down["metadata[plan_key]"] == "pro_monthly"
+    assert down["metadata[tier]"] == "pro"
+    assert len([c for c in calls if c[1] == "/checkout/sessions"]) == sessions_before
+    assert len([c for c in calls if c[1] == "/customers"]) == 1
+
+
+def test_billing_bad_standing_subscription_uses_portal(client, monkeypatch):
+    monkeypatch.setenv("STRIPE_API_KEY", "sk_test_fake123")
+    monkeypatch.setenv("APP_URL", "https://app.siteforge.test")
+    secret = "whsec_due_secret"
+    monkeypatch.setenv("STRIPE_WEBHOOK_SECRET", secret)
+
+    user = make_user(client)
+    calls = []
+
+    def fake_stripe(method, path, data=None):
+        calls.append((method, path, data or {}))
+        if method == "POST" and path == "/customers":
+            return {"id": "cus_due_1"}
+        if method == "POST" and path == "/checkout/sessions":
+            return {"id": "cs_due_1", "url": "https://checkout.stripe.test/due"}
+        if method == "POST" and path == "/billing_portal/sessions":
+            return {"url": "https://billing.stripe.test/portal"}
+        raise AssertionError(f"unexpected Stripe call {method} {path}")
+
+    monkeypatch.setattr(integrations, "stripe_request", fake_stripe)
+
+    def send_event(status):
+        event = {
+            "type": "customer.subscription.updated",
+            "data": {
+                "object": {
+                    "id": "sub_due_1",
+                    "customer": "cus_due_1",
+                    "status": status,
+                    "current_period_end": int(time.time()) + 30 * 86400,
+                    "cancel_at_period_end": False,
+                    "metadata": {"plan_key": "pro_monthly", "tier": "pro"},
+                }
+            },
+        }
+        payload = json.dumps(event).encode()
+        r = client.post("/api/billing/webhook", content=payload, headers=_sign(payload, secret))
+        assert r.status_code == 200, r.text
+
+    # First purchase at a time with no subscription yet can use Checkout.
+    r = client.post(
+        "/api/billing/checkout", json={"plan_key": "pro_monthly"}, headers=user["headers"]
+    )
+    assert r.status_code == 200, r.text
+    sessions_before = len([c for c in calls if c[1] == "/checkout/sessions"])
+    assert sessions_before == 1
+
+    # A subscription that is not active must not start a second Checkout. The
+    # customer goes to the Stripe portal instead.
+    for status in ("past_due", "unpaid", "incomplete", "incomplete_expired", "canceled"):
+        send_event(status)
+        me = client.get("/api/billing/me", headers=user["headers"]).json()
+        assert me["subscription"]["status"] == status
+        assert me["subscription"]["has_subscription"] is True
+        assert me["tier"] == "free"
+
+        r = client.post(
+            "/api/billing/checkout",
+            json={"plan_key": "pro_monthly"},
+            headers=user["headers"],
+        )
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert body["portal"] is True
+        assert body["url"] == "https://billing.stripe.test/portal"
+        assert len([c for c in calls if c[1] == "/checkout/sessions"]) == sessions_before
+        assert len([c for c in calls if c[1] == "/customers"]) == 1
+
+    portals = [c for c in calls if c[1] == "/billing_portal/sessions"]
+    assert len(portals) == 5
+    for _, _, data in portals:
+        assert data["customer"] == "cus_due_1"
+        assert data["return_url"] == "https://app.siteforge.test/billing"
+
+
 # ---------- Google Maps site capture ----------
 
 

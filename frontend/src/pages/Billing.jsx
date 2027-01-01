@@ -41,13 +41,22 @@ export default function Billing() {
 
   const checkout = async (planKey) => {
     setError("");
+    setNotice("");
     setBusy(planKey);
     try {
       const data = await api("/billing/checkout", {
         method: "POST",
-        body: { plan_key: planKey, origin_url: window.location.origin },
+        body: { plan_key: planKey },
       });
-      window.location.href = data.url;
+      if (data.url) {
+        window.location.href = data.url;
+      } else {
+        setNotice(
+          "Plan changed. Your new plan starts as soon as Stripe sends the webhook."
+        );
+        load();
+        setBusy("");
+      }
     } catch (e) {
       setError(e.message);
       setBusy("");
@@ -58,10 +67,7 @@ export default function Billing() {
     setError("");
     setBusy("portal");
     try {
-      const data = await api("/billing/portal", {
-        method: "POST",
-        body: { origin_url: window.location.origin },
-      });
+      const data = await api("/billing/portal", { method: "POST" });
       window.location.href = data.url;
     } catch (e) {
       setError(e.message);
@@ -108,6 +114,8 @@ export default function Billing() {
   const sub = me?.subscription || {};
   const limit = me?.limits?.ai_uploads_per_month;
   const used = me?.usage?.ai_uploads ?? 0;
+  const needsPortal =
+    sub.has_subscription && !["active", "trialing"].includes(sub.status);
 
   return (
     <div className="site">
@@ -118,6 +126,12 @@ export default function Billing() {
 
         {error && <div className="notice error">{error}</div>}
         {notice && <div className="notice">{notice}</div>}
+        {needsPortal && (
+          <div className="notice">
+            Your subscription status is {sub.status}. Open the Stripe billing
+            portal to fix the payment or pick a plan.
+          </div>
+        )}
         {!me || !plans ? (
           <div className="notice">Loading billing…</div>
         ) : (
@@ -175,6 +189,8 @@ export default function Billing() {
                     )}
                     {current ? (
                       <span className="mono accent">CURRENT PLAN</span>
+                    ) : needsPortal ? (
+                      <span className="mono muted">USE THE STRIPE PORTAL</span>
                     ) : (
                       <button
                         className="btn btn-primary"
@@ -191,7 +207,7 @@ export default function Billing() {
               })}
             </div>
 
-            {sub.has_customer && (
+            {(sub.has_customer || sub.has_subscription) && (
               <div className="takeoff-actions">
                 <button className="btn btn-ghost" onClick={portal} disabled={busy === "portal"}>
                   {busy === "portal" ? "Opening…" : "Manage billing in Stripe"}
