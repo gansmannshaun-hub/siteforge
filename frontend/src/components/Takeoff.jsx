@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { api, getToken } from "../lib/api.js";
 import { money } from "../lib/plan.js";
 
-export default function Takeoff({ projectId, project, onPrices }) {
+export default function Takeoff({ projectId, project, onPrices, readOnly = false }) {
   const [data, setData] = useState(null);
   const [priceDraft, setPriceDraft] = useState({});
   const [error, setError] = useState("");
@@ -136,6 +136,7 @@ export default function Takeoff({ projectId, project, onPrices }) {
                     min="0"
                     step="0.01"
                     value={priceOf(r)}
+                    disabled={readOnly}
                     onChange={(e) =>
                       setPriceDraft((d) => ({
                         ...d,
@@ -165,7 +166,7 @@ export default function Takeoff({ projectId, project, onPrices }) {
         <button
           className="btn btn-primary"
           onClick={savePrices}
-          disabled={busy || Object.keys(priceDraft).length === 0}
+          disabled={readOnly || busy || Object.keys(priceDraft).length === 0}
         >
           {busy ? "Saving…" : "Save unit prices"}
         </button>

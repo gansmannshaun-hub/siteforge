@@ -20,6 +20,14 @@ os.environ["JWT_SECRET"] = "test-secret-" + "x" * 40
 os.environ["DB_PATH"] = str(Path(_tmp_dir) / "test.db")
 os.environ.pop("DEMO_EMAIL", None)
 os.environ.pop("DEMO_PASSWORD", None)
+# Outside services stay off unless a test turns them on.
+for _key in (
+    "OPENAI_API_KEY", "OPENAI_MODEL", "OPENAI_BASE_URL",
+    "STRIPE_API_KEY", "STRIPE_WEBHOOK_SECRET",
+    "GOOGLE_MAPS_API_KEY", "GOOGLE_MAPS_SERVER_KEY",
+    "RESEND_API_KEY", "RESEND_FROM", "APP_URL",
+):
+    os.environ.pop(_key, None)
 
 from fastapi.testclient import TestClient  # noqa: E402
 import server  # noqa: E402

@@ -1,0 +1,237 @@
+"""Billing routes: Stripe Checkout, customer portal, and the Stripe webhook.
+
+Env:
+  STRIPE_API_KEY            sk_test_... or sk_live_...
+  STRIPE_WEBHOOK_SECRET     whsec_... (needed for webhook calls)
+"""
+from __future__ import annotations
+
+import os
+from datetime import datetime, timezone
+from types import SimpleNamespace
+from typing import Any
+
+from fastapi import APIRouter, Depends, HTTPException, Request
+from pydantic import BaseModel, Field
+
+import billing
+import integrations
+
+
+class CheckoutIn(BaseModel):
+    plan_key: str = Field(min_length=3, max_length=40)
+    origin_url: str = Field(min_length=4, max_length=200)
+
+
+class PortalIn(BaseModel):
+    origin_url: str = Field(min_length=4, max_length=200)
+
+
+def plan_list() -> list[dict[str, Any]]:
+    return [
+        {
+            "key": key,
+            "label": plan["label"],
+            "tier": plan["tier"],
+            "amount_cents": plan["amount_cents"],
+            "amount_usd": plan["amount_cents"] / 100,
+            "currency": plan["currency"],
+            "interval": plan["interval"],
+            "trial_days": plan["trial_days"],
+            "description": plan["description"],
+            "limits": billing.PLAN_LIMITS[plan["tier"]],
+        }
+        for key, plan in billing.PLANS.items()
+    ]
+
+
+def _apply_subscription_event(conn, obj: dict[str, Any]) -> None:
+    meta = obj.get("metadata") or {}
+    customer_id = obj.get("customer")
+    user_id = meta.get("user_id")
+    if not user_id and customer_id:
+        row = conn.execute(
+            "SELECT user_id FROM subscriptions WHERE stripe_customer_id = ?",
+            (customer_id,),
+        ).fetchone()
+        user_id = row["user_id"] if row else None
+    if not user_id:
+        return
+
+    items = ((obj.get("items") or {}).get("data") or []) if isinstance(obj.get("items"), dict) else []
+    price_meta = ((items[0].get("price") or {}).get("metadata") or {}) if items else {}
+    plan_key = meta.get("plan_key") or price_meta.get("plan_key")
+    plan = billing.PLANS.get(plan_key) if plan_key else None
+    tier = meta.get("tier") or price_meta.get("tier") or (plan or {}).get("tier")
+    status = str(obj.get("status") or "").lower()
+
+    if status in ("active", "trialing") and tier in billing.PLAN_LIMITS and tier != "free":
+        pass
+    else:
+        tier = "free"
+
+    period_end = obj.get("current_period_end")
+    if period_end is None and items:
+        period_end = items[0].get("current_period_end")
+    period_iso = None
+    if isinstance(period_end, (int, float)) and period_end:
+        period_iso = datetime.fromtimestamp(int(period_end), tz=timezone.utc).isoformat()
+    elif isinstance(period_end, str) and period_end:
+        period_iso = period_end
+
+    fields: dict[str, Any] = {
+        "tier": tier,
+        "status": status or "free",
+        "plan_key": plan_key,
+        "current_period_end": period_iso,
+        "cancel_at_period_end": bool(obj.get("cancel_at_period_end")),
+    }
+    if customer_id:
+        fields["stripe_customer_id"] = customer_id
+    if obj.get("id"):
+        fields["stripe_subscription_id"] = obj.get("id")
+    if status == "trialing":
+        fields["trial_used"] = True
+    billing.save_subscription(conn, user_id, **fields)
+
+
+def build_billing_router(ctx: SimpleNamespace) -> APIRouter:
+    db_conn = ctx.db_conn
+    get_current_user = ctx.get_current_user
+    router = APIRouter(prefix="/api/billing")
+
+    @router.get("/plans")
+    def billing_plans() -> dict[str, Any]:
+        return {
+            "plans": plan_list(),
+            "configured": integrations.stripe_configured(),
+            "limits": billing.PLAN_LIMITS,
+        }
+
+    @router.get("/me")
+    def billing_me(user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+        with db_conn() as conn:
+            tier = billing.effective_tier(conn, user["id"])
+            sub = billing.get_subscription(conn, user["id"])
+            used = billing.ai_uploads_used(conn, user["id"])
+        limits = billing.PLAN_LIMITS[tier]
+        return {
+            "tier": tier,
+            "subscription": {
+                k: sub.get(k)
+                for k in (
+                    "tier",
+                    "status",
+                    "plan_key",
+                    "current_period_end",
+                    "cancel_at_period_end",
+                    "trial_used",
+                    "stripe_customer_id",
+                )
+            }
+            | {"has_customer": bool(sub.get("stripe_customer_id"))},
+            "limits": limits,
+            "usage": {"period": billing.period_key(), "ai_uploads": used},
+        }
+
+    @router.post("/checkout")
+    def billing_checkout(
+        payload: CheckoutIn, user: dict[str, Any] = Depends(get_current_user)
+    ) -> dict[str, Any]:
+        plan_key = payload.plan_key.strip()
+        if plan_key not in billing.PLANS:
+            raise HTTPException(400, "Unknown plan")
+        plan = billing.PLANS[plan_key]
+
+        with db_conn() as conn:
+            sub = billing.get_subscription(conn, user["id"])
+            if sub.get("status") in ("active", "trialing") and sub.get("tier") == plan["tier"]:
+                raise HTTPException(409, "You already have an active plan at this tier")
+            customer_id = sub.get("stripe_customer_id")
+
+        if not customer_id:
+            customer = integrations.stripe_request(
+                "POST",
+                "/customers",
+                {
+                    "email": user["email"],
+                    "name": user.get("name") or user["email"],
+                    "metadata[user_id]": user["id"],
+                },
+            )
+            customer_id = customer.get("id")
+            if not customer_id:
+                raise HTTPException(502, "Stripe did not return a customer id")
+            with db_conn() as conn:
+                billing.save_subscription(conn, user["id"], stripe_customer_id=customer_id)
+
+        trial_days = plan["trial_days"] if not sub.get("trial_used") else 0
+        origin = payload.origin_url.rstrip("/")
+        form: dict[str, str] = {
+            "mode": "subscription",
+            "customer": customer_id,
+            "line_items[0][price_data][currency]": plan["currency"],
+            "line_items[0][price_data][product_data][name]": f"SiteForge {plan['label']}",
+            "line_items[0][price_data][unit_amount]": str(plan["amount_cents"]),
+            "line_items[0][price_data][recurring][interval]": plan["interval"],
+            "line_items[0][quantity]": "1",
+            "success_url": f"{origin}/billing?status=success",
+            "cancel_url": f"{origin}/billing?status=cancelled",
+            "allow_promotion_codes": "true",
+            "metadata[user_id]": user["id"],
+            "metadata[plan_key]": plan_key,
+            "subscription_data[metadata][user_id]": user["id"],
+            "subscription_data[metadata][plan_key]": plan_key,
+            "subscription_data[metadata][tier]": plan["tier"],
+        }
+        if trial_days:
+            form["subscription_data[trial_period_days]"] = str(trial_days)
+        session = integrations.stripe_request("POST", "/checkout/sessions", form)
+        if not session.get("url"):
+            raise HTTPException(502, "Stripe did not return a checkout url")
+        return {"url": session["url"], "session_id": session.get("id")}
+
+    @router.post("/portal")
+    def billing_portal(
+        payload: PortalIn, user: dict[str, Any] = Depends(get_current_user)
+    ) -> dict[str, Any]:
+        with db_conn() as conn:
+            sub = billing.get_subscription(conn, user["id"])
+        customer_id = sub.get("stripe_customer_id")
+        if not customer_id:
+            raise HTTPException(409, "No billing account yet. Choose a plan first.")
+        portal = integrations.stripe_request(
+            "POST",
+            "/billing_portal/sessions",
+            {
+                "customer": customer_id,
+                "return_url": f"{payload.origin_url.rstrip('/')}/billing",
+            },
+        )
+        if not portal.get("url"):
+            raise HTTPException(502, "Stripe did not return a portal url")
+        return {"url": portal["url"]}
+
+    @router.post("/webhook")
+    async def billing_webhook(request: Request) -> dict[str, Any]:
+        secret = (os.environ.get("STRIPE_WEBHOOK_SECRET") or "").strip()
+        if not secret:
+            raise HTTPException(
+                503, "Stripe webhooks are not configured. Set STRIPE_WEBHOOK_SECRET on the server."
+            )
+        payload = await request.body()
+        event = integrations.stripe_verify_webhook(
+            payload, request.headers.get("Stripe-Signature", ""), secret
+        )
+        etype = event.get("type") or ""
+        obj = ((event.get("data") or {}).get("object")) or {}
+        if etype in (
+            "customer.subscription.created",
+            "customer.subscription.updated",
+            "customer.subscription.deleted",
+        ) and isinstance(obj, dict):
+            with db_conn() as conn:
+                _apply_subscription_event(conn, obj)
+        return {"received": True}
+
+    return router

@@ -15,7 +15,7 @@ function clearGroup(group) {
   }
 }
 
-export default function Viewer3D({ plan, settings, height = 520 }) {
+export default function Viewer3D({ plan, settings, height = 520, site = null }) {
   const mountRef = useRef(null);
   const engineRef = useRef(null);
 
@@ -174,6 +174,20 @@ export default function Viewer3D({ plan, settings, height = 520 }) {
       addWall(Number(w.x1), Number(w.y1), Number(w.x2), Number(w.y2), intT);
     }
 
+    // Satellite ground plane from site capture (optional)
+    if (site && site.image_data_url) {
+      const sizeFt = Math.max(20, (Number(site.width_m) || 100) * 3.280839895);
+      const texture = new THREE.TextureLoader().load(site.image_data_url);
+      texture.colorSpace = THREE.SRGBColorSpace;
+      const sitePlane = new THREE.Mesh(
+        new THREE.PlaneGeometry(sizeFt, sizeFt),
+        new THREE.MeshBasicMaterial({ map: texture })
+      );
+      sitePlane.rotation.x = -Math.PI / 2;
+      sitePlane.position.set(0, -0.505, 0);
+      group.add(sitePlane);
+    }
+
     // Roof
     const roofMat = mat(roofColor, 0.8);
     if (roofType === "flat") {
@@ -246,7 +260,7 @@ export default function Viewer3D({ plan, settings, height = 520 }) {
       eng.fit();
       eng.fitted = true;
     }
-  }, [plan, settings]);
+  }, [plan, settings, site]);
 
   return (
     <div className="viewer-wrap" style={{ height }}>

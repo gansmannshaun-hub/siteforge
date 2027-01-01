@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { api } from "../lib/api.js";
 
-export default function SharePanel({ project, onProject }) {
+export default function SharePanel({ project, onProject, canManage = true }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [copied, setCopied] = useState(false);
@@ -70,15 +70,21 @@ export default function SharePanel({ project, onProject }) {
             <a className="btn btn-ghost" href={url} target="_blank" rel="noreferrer">
               Open link
             </a>
-            <button className="btn btn-danger" onClick={revoke} disabled={busy}>
-              Revoke link
-            </button>
+            {canManage && (
+              <button className="btn btn-danger" onClick={revoke} disabled={busy}>
+                Revoke link
+              </button>
+            )}
           </div>
         </>
-      ) : (
+      ) : canManage ? (
         <button className="btn btn-primary" onClick={create} disabled={busy}>
           {busy ? "Working…" : "Create share link"}
         </button>
+      ) : (
+        <p className="mono muted">
+          ONLY OWNERS AND PROJECT MANAGERS CAN CREATE OR REVOKE A SHARE LINK
+        </p>
       )}
     </div>
   );

@@ -15,6 +15,9 @@ export default function TopBar({ user }) {
             <Link to="/app" className="btn btn-ghost btn-sm">
               Projects
             </Link>
+            <Link to="/billing" className="btn btn-ghost btn-sm">
+              Billing
+            </Link>
             {user && <span className="mono muted user-name">{user.name}</span>}
             <button
               className="btn btn-ghost btn-sm"
