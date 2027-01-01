@@ -20,11 +20,10 @@ import integrations
 
 class CheckoutIn(BaseModel):
     plan_key: str = Field(min_length=3, max_length=40)
-    origin_url: str = Field(min_length=4, max_length=200)
 
 
-class PortalIn(BaseModel):
-    origin_url: str = Field(min_length=4, max_length=200)
+def _app_url() -> str:
+    return (os.environ.get("APP_URL") or "http://localhost:5173").strip().rstrip("/")
 
 
 def plan_list() -> list[dict[str, Any]]:
@@ -129,7 +128,8 @@ def build_billing_router(ctx: SimpleNamespace) -> APIRouter:
                     "stripe_customer_id",
                 )
             }
-            | {"has_customer": bool(sub.get("stripe_customer_id"))},
+            | {"has_customer": bool(sub.get("stripe_customer_id"))}
+            | {"has_subscription": bool(sub.get("stripe_subscription_id"))},
             "limits": limits,
             "usage": {"period": billing.period_key(), "ai_uploads": used},
         }
@@ -142,12 +142,65 @@ def build_billing_router(ctx: SimpleNamespace) -> APIRouter:
         if plan_key not in billing.PLANS:
             raise HTTPException(400, "Unknown plan")
         plan = billing.PLANS[plan_key]
+        app_url = _app_url()
 
         with db_conn() as conn:
             sub = billing.get_subscription(conn, user["id"])
-            if sub.get("status") in ("active", "trialing") and sub.get("tier") == plan["tier"]:
+            active = sub.get("status") in ("active", "trialing")
+            if active and sub.get("tier") == plan["tier"]:
                 raise HTTPException(409, "You already have an active plan at this tier")
             customer_id = sub.get("stripe_customer_id")
+            subscription_id = sub.get("stripe_subscription_id")
+
+        if subscription_id and not active:
+            # A subscription exists but is not in good standing (past_due,
+            # unpaid, incomplete, canceled, ...). Send the customer to the
+            # Stripe portal. A new Checkout would create a second
+            # subscription.
+            if not customer_id:
+                raise HTTPException(409, "No billing account yet. Choose a plan first.")
+            portal = integrations.stripe_request(
+                "POST",
+                "/billing_portal/sessions",
+                {"customer": customer_id, "return_url": f"{app_url}/billing"},
+            )
+            if not portal.get("url"):
+                raise HTTPException(502, "Stripe did not return a portal url")
+            return {"portal": True, "url": portal["url"]}
+
+        if subscription_id:
+            # Plan change (upgrade or downgrade): update the current Stripe
+            # subscription. A new Checkout session would add a second
+            # subscription and charge the customer twice.
+            current = integrations.stripe_request("GET", f"/subscriptions/{subscription_id}")
+            item_data = current.get("items")
+            items = item_data.get("data") if isinstance(item_data, dict) else None
+            item_id = items[0].get("id") if items and isinstance(items[0], dict) else None
+            if not item_id:
+                raise HTTPException(502, "Stripe subscription has no item to update")
+            integrations.stripe_request(
+                "POST",
+                f"/subscriptions/{subscription_id}",
+                {
+                    "items[0][id]": item_id,
+                    "items[0][price_data][currency]": plan["currency"],
+                    "items[0][price_data][product_data][name]": f"SiteForge {plan['label']}",
+                    "items[0][price_data][unit_amount]": str(plan["amount_cents"]),
+                    "items[0][price_data][recurring][interval]": plan["interval"],
+                    "items[0][quantity]": "1",
+                    "proration_behavior": "create_prorations",
+                    "cancel_at_period_end": "false",
+                    "metadata[user_id]": user["id"],
+                    "metadata[plan_key]": plan_key,
+                    "metadata[tier]": plan["tier"],
+                },
+            )
+            return {
+                "updated": True,
+                "subscription_id": subscription_id,
+                "plan_key": plan_key,
+                "url": None,
+            }
 
         if not customer_id:
             customer = integrations.stripe_request(
@@ -166,7 +219,7 @@ def build_billing_router(ctx: SimpleNamespace) -> APIRouter:
                 billing.save_subscription(conn, user["id"], stripe_customer_id=customer_id)
 
         trial_days = plan["trial_days"] if not sub.get("trial_used") else 0
-        origin = payload.origin_url.rstrip("/")
+        origin = app_url
         form: dict[str, str] = {
             "mode": "subscription",
             "customer": customer_id,
@@ -192,9 +245,7 @@ def build_billing_router(ctx: SimpleNamespace) -> APIRouter:
         return {"url": session["url"], "session_id": session.get("id")}
 
     @router.post("/portal")
-    def billing_portal(
-        payload: PortalIn, user: dict[str, Any] = Depends(get_current_user)
-    ) -> dict[str, Any]:
+    def billing_portal(user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
         with db_conn() as conn:
             sub = billing.get_subscription(conn, user["id"])
         customer_id = sub.get("stripe_customer_id")
@@ -205,7 +256,7 @@ def build_billing_router(ctx: SimpleNamespace) -> APIRouter:
             "/billing_portal/sessions",
             {
                 "customer": customer_id,
-                "return_url": f"{payload.origin_url.rstrip('/')}/billing",
+                "return_url": f"{_app_url()}/billing",
             },
         )
         if not portal.get("url"):

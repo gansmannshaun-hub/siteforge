@@ -29,7 +29,10 @@ It also has the features that were left out of the first build:
   project, and shows it under the 3D model.
 - **Stripe billing.** Free, Pro ($49/month, 7-day trial), and Studio
   ($149/month) plans. Stripe Checkout, the Stripe customer portal, and a
-  signed webhook. The free plan allows 3 projects and 5 AI plan uploads a
+  signed webhook. A plan change updates the current Stripe subscription
+  with prorations, so the customer never gets a second subscription. A
+  customer with a past-due, unpaid, incomplete, or canceled subscription
+  goes to the Stripe portal, not to a new Checkout. The free plan allows 3 projects and 5 AI plan uploads a
   month. Pro allows 100 uploads a month. Studio has no limits.
 - **Email.** A daily activity digest through Resend, sent at 08:00 UTC.
   You can preview it, send a test, and turn it off. It lists changes by
@@ -57,7 +60,7 @@ in the code.
 | `STRIPE_WEBHOOK_SECRET` | Stripe webhook signature checks. Point a Stripe webhook at `/api/billing/webhook` for subscription events. |
 | `GOOGLE_MAPS_API_KEY` | Geocoding and Static Maps (satellite image) for site capture. |
 | `RESEND_API_KEY` | Email digests and invite emails. `RESEND_FROM` sets the sender. `DIGEST_HOUR_UTC` defaults to 8. |
-| `APP_URL` | Public web address of the app, used in invite links. Defaults to `http://localhost:5173`. |
+| `APP_URL` | Public web address of the app, used in invite links and in Stripe Checkout and portal redirects. Defaults to `http://localhost:5173`. |
 
 ## Run the backend
 
