@@ -13,6 +13,8 @@ from __future__ import annotations
 import csv
 import io
 import json
+from contextlib import asynccontextmanager
+from types import SimpleNamespace
 import math
 import os
 import re
@@ -31,6 +33,14 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field
+
+import billing
+import routes_ai
+import routes_billing
+import routes_email
+import routes_site
+import routes_team
+import store
 
 ROOT = Path(__file__).resolve().parent
 load_dotenv(ROOT / ".env")
@@ -114,6 +124,7 @@ def init_db() -> None:
             );
             """
         )
+        store.init_feature_tables(conn)
 
 
 def hash_password(pw: str) -> str:
@@ -337,7 +348,16 @@ def compute_takeoff(plan: dict[str, Any], settings: dict[str, Any]) -> dict[str,
 
 # ============================ App ============================
 
-app = FastAPI(title="SiteForge API", version="0.1.0")
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    routes_email.start_digest_scheduler()
+    try:
+        yield
+    finally:
+        routes_email.stop_digest_scheduler()
+
+
+app = FastAPI(title="SiteForge API", version="0.1.0", lifespan=lifespan)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=CORS_ORIGINS,
@@ -379,7 +399,7 @@ def default_plan(width: float = 40.0, depth: float = 28.0) -> dict[str, Any]:
     }
 
 
-def project_to_dict(row: sqlite3.Row) -> dict[str, Any]:
+def project_to_dict(row: sqlite3.Row, role: str = "owner") -> dict[str, Any]:
     return {
         "id": row["id"],
         "name": row["name"],
@@ -389,17 +409,17 @@ def project_to_dict(row: sqlite3.Row) -> dict[str, Any]:
         "share_token": row["share_token"],
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
+        "role": role,
     }
 
 
 def get_owned_project(
-    conn: sqlite3.Connection, pid: str, user: dict[str, Any]
+    conn: sqlite3.Connection,
+    pid: str,
+    user: dict[str, Any],
+    allowed: Optional[tuple[str, ...]] = None,
 ) -> sqlite3.Row:
-    row = conn.execute("SELECT * FROM projects WHERE id = ?", (pid,)).fetchone()
-    if not row:
-        raise HTTPException(404, "Project not found")
-    if row["user_id"] != user["id"]:
-        raise HTTPException(403, "This is not your project")
+    row, _ = store.get_project_row(conn, pid, user, allowed)
     return row
 
 
@@ -465,11 +485,20 @@ def me(user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
 @api.get("/projects")
 def list_projects(user: dict[str, Any] = Depends(get_current_user)) -> list[dict[str, Any]]:
     with db_conn() as conn:
-        rows = conn.execute(
+        owned = conn.execute(
             "SELECT * FROM projects WHERE user_id = ? ORDER BY updated_at DESC",
             (user["id"],),
         ).fetchall()
-    return [project_to_dict(r) for r in rows]
+        shared = conn.execute(
+            "SELECT p.*, m.role AS member_role FROM projects p "
+            "JOIN project_members m ON m.project_id = p.id "
+            "WHERE m.email = ? AND m.accepted = 1",
+            (user["email"].strip().lower(),),
+        ).fetchall()
+    items = [project_to_dict(r, "owner") for r in owned]
+    items += [project_to_dict(r, r["member_role"]) for r in shared]
+    items.sort(key=lambda p: p.get("updated_at") or "", reverse=True)
+    return items
 
 
 @api.post("/projects")
@@ -486,6 +515,7 @@ def create_project(
     pid = str(uuid.uuid4())
     now = now_iso()
     with db_conn() as conn:
+        billing.check_project_quota(conn, user)
         conn.execute(
             "INSERT INTO projects (id, user_id, name, address, plan, settings, share_token, created_at, updated_at) "
             "VALUES (?,?,?,?,?,?,?,?,?)",
@@ -510,8 +540,8 @@ def get_project(
     pid: str, user: dict[str, Any] = Depends(get_current_user)
 ) -> dict[str, Any]:
     with db_conn() as conn:
-        row = get_owned_project(conn, pid, user)
-    return project_to_dict(row)
+        row, role = store.get_project_row(conn, pid, user)
+    return project_to_dict(row, role)
 
 
 @api.put("/projects/{pid}")
@@ -521,7 +551,7 @@ def update_project(
     user: dict[str, Any] = Depends(get_current_user),
 ) -> dict[str, Any]:
     with db_conn() as conn:
-        row = get_owned_project(conn, pid, user)
+        row, role = store.get_project_row(conn, pid, user, store.EDIT_ROLES)
         plan = json.loads(row["plan"])
         settings = json.loads(row["settings"])
         name = row["name"]
@@ -542,8 +572,12 @@ def update_project(
             "UPDATE projects SET name=?, address=?, plan=?, settings=?, updated_at=? WHERE id=?",
             (name, address, json.dumps(plan), json.dumps(settings), now, pid),
         )
+        if payload.plan is not None or payload.settings is not None:
+            store.log_activity(conn, pid, user["email"], "plan.updated", name)
+        elif payload.name is not None or payload.address is not None:
+            store.log_activity(conn, pid, user["email"], "project.updated", name)
         row = conn.execute("SELECT * FROM projects WHERE id = ?", (pid,)).fetchone()
-    return project_to_dict(row)
+    return project_to_dict(row, role)
 
 
 @api.delete("/projects/{pid}")
@@ -551,7 +585,7 @@ def delete_project(
     pid: str, user: dict[str, Any] = Depends(get_current_user)
 ) -> dict[str, Any]:
     with db_conn() as conn:
-        get_owned_project(conn, pid, user)
+        get_owned_project(conn, pid, user, ("owner",))
         conn.execute("DELETE FROM projects WHERE id = ?", (pid,))
     return {"ok": True}
 
@@ -563,11 +597,12 @@ def share_project(
     pid: str, user: dict[str, Any] = Depends(get_current_user)
 ) -> dict[str, Any]:
     with db_conn() as conn:
-        row = get_owned_project(conn, pid, user)
+        row = get_owned_project(conn, pid, user, store.MANAGE_ROLES)
         token = row["share_token"] or secrets.token_urlsafe(24)
         conn.execute(
             "UPDATE projects SET share_token = ? WHERE id = ?", (token, pid)
         )
+        store.log_activity(conn, pid, user["email"], "project.shared", row["name"])
     return {"share_token": token}
 
 
@@ -576,8 +611,9 @@ def unshare_project(
     pid: str, user: dict[str, Any] = Depends(get_current_user)
 ) -> dict[str, Any]:
     with db_conn() as conn:
-        get_owned_project(conn, pid, user)
+        row = get_owned_project(conn, pid, user, store.MANAGE_ROLES)
         conn.execute("UPDATE projects SET share_token = NULL WHERE id = ?", (pid,))
+        store.log_activity(conn, pid, user["email"], "project.unshared", row["name"])
     return {"ok": True}
 
 
@@ -632,6 +668,20 @@ def project_takeoff_csv(
         headers={"Content-Disposition": 'attachment; filename="takeoff.csv"'},
     )
 
+
+ctx = SimpleNamespace(
+    db_conn=db_conn,
+    get_current_user=get_current_user,
+    clean_plan=clean_plan,
+    compute_takeoff=compute_takeoff,
+    project_to_dict=project_to_dict,
+    now_iso=now_iso,
+)
+app.include_router(routes_team.build_team_router(ctx))
+app.include_router(routes_ai.build_ai_router(ctx))
+app.include_router(routes_site.build_site_router(ctx))
+app.include_router(routes_billing.build_billing_router(ctx))
+app.include_router(routes_email.build_email_router(ctx))
 
 app.include_router(api)
 

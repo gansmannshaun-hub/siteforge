@@ -4,6 +4,8 @@ import Auth from "./pages/Auth.jsx";
 import Dashboard from "./pages/Dashboard.jsx";
 import Workspace from "./pages/Workspace.jsx";
 import Shared from "./pages/Shared.jsx";
+import Billing from "./pages/Billing.jsx";
+import Invite from "./pages/Invite.jsx";
 import { getToken } from "./lib/api.js";
 
 function Protected({ children }) {
@@ -33,6 +35,15 @@ export default function App() {
             </Protected>
           }
         />
+        <Route
+          path="/billing"
+          element={
+            <Protected>
+              <Billing />
+            </Protected>
+          }
+        />
+        <Route path="/invite/:token" element={<Invite />} />
         <Route path="/share/:token" element={<Shared />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>

@@ -169,6 +169,9 @@ export default function Dashboard() {
                     <Link to={`/app/projects/${p.id}`}>{p.name}</Link>
                   </h2>
                   {p.address && <div className="muted">{p.address}</div>}
+                  {p.role && p.role !== "owner" && (
+                    <div className="mono accent">SHARED · {p.role.toUpperCase()}</div>
+                  )}
                   <div className="project-meta mono muted">
                     {(plan.interior_walls || []).length} INTERIOR WALL
                     {(plan.interior_walls || []).length === 1 ? "" : "S"} ·
@@ -178,9 +181,11 @@ export default function Dashboard() {
                     <Link to={`/app/projects/${p.id}`} className="btn btn-primary btn-sm">
                       Open
                     </Link>
-                    <button className="btn btn-ghost btn-sm" onClick={() => remove(p)}>
-                      Delete
-                    </button>
+                    {(!p.role || p.role === "owner") && (
+                      <button className="btn btn-ghost btn-sm" onClick={() => remove(p)}>
+                        Delete
+                      </button>
+                    )}
                   </div>
                 </div>
               );

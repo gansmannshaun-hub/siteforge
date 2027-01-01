@@ -4,7 +4,7 @@ import { clamp, fmtFtIn, snap, wallLength } from "../lib/plan.js";
 const PAD = 4;
 const uid = () => `w_${Math.random().toString(36).slice(2, 9)}`;
 
-export default function PlanEditor({ plan, onChange }) {
+export default function PlanEditor({ plan, onChange, readOnly = false }) {
   const [tool, setTool] = useState("draw");
   const [selectedId, setSelectedId] = useState(null);
   const [draft, setDraft] = useState(null);
@@ -43,6 +43,7 @@ export default function PlanEditor({ plan, onChange }) {
   };
 
   const deleteWall = (id) => {
+    if (readOnly) return;
     const current = planRef.current;
     const next = (current.interior_walls || []).filter((w) => w.id !== id);
     if (next.length === (current.interior_walls || []).length) return;
@@ -52,6 +53,7 @@ export default function PlanEditor({ plan, onChange }) {
   };
 
   const undo = () => {
+    if (readOnly) return;
     const prev = pastRef.current.pop();
     if (!prev) return;
     futureRef.current.push(planRef.current.interior_walls || []);
@@ -61,6 +63,7 @@ export default function PlanEditor({ plan, onChange }) {
   };
 
   const redo = () => {
+    if (readOnly) return;
     const next = futureRef.current.pop();
     if (!next) return;
     pastRef.current.push(planRef.current.interior_walls || []);
@@ -76,6 +79,7 @@ export default function PlanEditor({ plan, onChange }) {
 
   useEffect(() => {
     const onKey = (e) => {
+      if (readOnly) return;
       const tag = (e.target && e.target.tagName) || "";
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
       const key = e.key.toLowerCase();
@@ -118,7 +122,7 @@ export default function PlanEditor({ plan, onChange }) {
   };
 
   const onPointerDown = (e) => {
-    if (e.button !== 0) return;
+    if (readOnly || e.button !== 0) return;
     if (tool === "draw") {
       const p = toGrid(e);
       setDraft({ x1: p.x, y1: p.y, x2: p.x, y2: p.y });
@@ -132,6 +136,7 @@ export default function PlanEditor({ plan, onChange }) {
   };
 
   const onPointerMove = (e) => {
+    if (readOnly) return;
     if (draft) {
       const p = toGrid(e);
       setDraft((d) => (d ? { ...d, x2: p.x, y2: p.y } : d));
@@ -181,7 +186,7 @@ export default function PlanEditor({ plan, onChange }) {
 
   const startDrag = (e, id, end) => {
     e.stopPropagation();
-    if (tool !== "select" || e.button !== 0) return;
+    if (readOnly || tool !== "select" || e.button !== 0) return;
     setSelectedId(id);
     dragRef.current = {
       id,
@@ -192,6 +197,7 @@ export default function PlanEditor({ plan, onChange }) {
   };
 
   const commitDim = (key) => {
+    if (readOnly) return;
     const isW = key === "w";
     const raw = Number(dims[key]);
     const n = clamp(Number.isFinite(raw) && raw > 0 ? Math.round(raw) : 40, 8, 400);
@@ -206,12 +212,14 @@ export default function PlanEditor({ plan, onChange }) {
           <button
             className={`btn btn-sm ${tool === "draw" ? "btn-primary" : "btn-ghost"}`}
             onClick={() => setTool("draw")}
+            disabled={readOnly}
           >
             Draw wall
           </button>
           <button
             className={`btn btn-sm ${tool === "select" ? "btn-primary" : "btn-ghost"}`}
             onClick={() => setTool("select")}
+            disabled={readOnly}
           >
             Select
           </button>
@@ -225,6 +233,7 @@ export default function PlanEditor({ plan, onChange }) {
               min="8"
               max="400"
               value={dims.w}
+              disabled={readOnly}
               onChange={(e) => setDims((d) => ({ ...d, w: e.target.value }))}
               onBlur={() => commitDim("w")}
               onKeyDown={(e) => {
@@ -241,6 +250,7 @@ export default function PlanEditor({ plan, onChange }) {
               min="8"
               max="400"
               value={dims.d}
+              disabled={readOnly}
               onChange={(e) => setDims((d) => ({ ...d, d: e.target.value }))}
               onBlur={() => commitDim("d")}
               onKeyDown={(e) => {
@@ -254,27 +264,29 @@ export default function PlanEditor({ plan, onChange }) {
           <button
             className="btn btn-sm btn-ghost"
             onClick={undo}
-            disabled={pastRef.current.length === 0}
+            disabled={readOnly || pastRef.current.length === 0}
           >
             Undo
           </button>
           <button
             className="btn btn-sm btn-ghost"
             onClick={redo}
-            disabled={futureRef.current.length === 0}
+            disabled={readOnly || futureRef.current.length === 0}
           >
             Redo
           </button>
           <button
             className="btn btn-sm btn-danger"
             onClick={() => selectedId && deleteWall(selectedId)}
-            disabled={!selectedId}
+            disabled={readOnly || !selectedId}
           >
             Delete wall
           </button>
         </div>
         <div className="hint mono">
-          {tool === "draw"
+          {readOnly
+            ? "VIEW ONLY · YOU CANNOT CHANGE THIS PLAN"
+            : tool === "draw"
             ? "DRAG ON THE PLAN TO DRAW A WALL · 1 FT GRID"
             : "CLICK A WALL TO SELECT · DRAG THE CYAN HANDLES TO MOVE ENDS"}
         </div>

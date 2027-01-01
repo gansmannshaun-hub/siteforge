@@ -9,8 +9,9 @@ export default function Auth() {
   const [mode, setMode] = useState(
     params.get("mode") === "register" ? "register" : "login"
   );
+  const next = params.get("next") || "";
   const [name, setName] = useState("");
-  const [email, setEmail] = useState("");
+  const [email, setEmail] = useState(params.get("email") || "");
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -26,7 +27,8 @@ export default function Auth() {
           : { email, password };
       const data = await api(`/auth/${mode}`, { method: "POST", body, auth: false });
       setToken(data.token);
-      nav("/app", { replace: true });
+      const dest = next.startsWith("/") && !next.startsWith("//") ? next : "/app";
+      nav(dest, { replace: true });
     } catch (err) {
       setError(err.message);
     } finally {
