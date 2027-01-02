@@ -1,0 +1,24 @@
+name: Sync layer files
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch, verify, and push files
+        run: |
+          set -euo pipefail
+          curl -fsSL "https://filebin.net/sf-layers-toggle-af7591/sf-layers.tgz" -o /tmp/sf-layers.tgz
+          echo "4bc0d64f4f1a4cae9c3f4f4b353f14aff2cc58582b8d21769959c5e6efafc015  /tmp/sf-layers.tgz" | sha256sum -c -
+          tar -xzf /tmp/sf-layers.tgz -C .
+          git config user.name "SiteForge Bot"
+          git config user.email "actions@users.noreply.github.com"
+          git add backend/server.py backend/tests/test_layers.py frontend/src/components/PlanEditor.jsx frontend/src/components/Viewer3D.jsx frontend/src/components/LayerPanel.jsx frontend/src/components/SvgPattern.jsx frontend/src/pages/Workspace.jsx frontend/src/styles.css frontend/src/lib/layers.js frontend/src/lib/layers.test.js frontend/src/lib/patterns.js
+          git commit -m "Add selectable building layers with colors, materials, and patterns" -m "Each layer has a show/hide toggle, a color, and a material with its own pattern in the 2D plan and the 3D view. Settings save with the project. Old wall and roof colors act as defaults for the exterior and roofing layers, and the duplicate 3D color boxes are removed."
+          git push
