@@ -1,6 +1,28 @@
 import { useEffect, useRef } from "react";
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+import { normalizeLayers, patternFor } from "../lib/layers.js";
+import { renderPattern } from "../lib/patterns.js";
+
+const METAL = new Set(["copper", "steel", "standing_seam", "cast_iron"]);
+
+// Pattern tile size in feet for each layer in the 3D view.
+const TILE = {
+  excavation: 5,
+  foundation: 4,
+  plumbing: 1.4,
+  electrical: 1.4,
+  framing: 3,
+  insulation: 3,
+  drywall: 4,
+  exterior: 3.5,
+  roofing: 3,
+};
+
+function disposeMaterial(m) {
+  if (m.map) m.map.dispose();
+  m.dispose();
+}
 
 function clearGroup(group) {
   while (group.children.length) {
@@ -8,8 +30,8 @@ function clearGroup(group) {
     child.traverse((o) => {
       if (o.geometry) o.geometry.dispose();
       if (o.material) {
-        if (Array.isArray(o.material)) o.material.forEach((m) => m.dispose());
-        else o.material.dispose();
+        if (Array.isArray(o.material)) o.material.forEach(disposeMaterial);
+        else disposeMaterial(o.material);
       }
     });
   }
@@ -123,11 +145,10 @@ export default function Viewer3D({ plan, settings, height = 520, site = null }) 
       eng.grid = null;
     }
 
+    const layers = normalizeLayers(settings);
     const W = Math.max(1, Number(plan.width_ft) || 40);
     const D = Math.max(1, Number(plan.depth_ft) || 28);
     const H = Math.max(1, Number(settings?.wall_height_ft) || 9);
-    const wallColor = new THREE.Color(settings?.wall_color || "#d8d2c4");
-    const roofColor = new THREE.Color(settings?.roof_color || "#4b515a");
     const roofType = settings?.roof_type || "gable";
     const pitch = Number(settings?.roof_pitch ?? 6);
 
@@ -136,42 +157,263 @@ export default function Viewer3D({ plan, settings, height = 520, site = null }) 
     const X = (x) => x + ox;
     const Z = (y) => y + oz;
 
-    const mat = (color, rough = 0.85) =>
-      new THREE.MeshStandardMaterial({ color, roughness: rough, metalness: 0 });
+    const baseTex = {};
+    const matFor = (layerId, uFt = 3, vFt = 3) => {
+      const layer = layers[layerId];
+      const pat = patternFor(layerId, layer.material);
+      if (!baseTex[pat]) {
+        const tex = new THREE.CanvasTexture(renderPattern(pat));
+        tex.wrapS = THREE.RepeatWrapping;
+        tex.wrapT = THREE.RepeatWrapping;
+        tex.colorSpace = THREE.SRGBColorSpace;
+        tex.anisotropy = 4;
+        baseTex[pat] = tex;
+      }
+      const map = baseTex[pat].clone();
+      map.needsUpdate = true;
+      const tile = TILE[layerId] || 3;
+      map.repeat.set(
+        Math.max(1, Math.round(uFt / tile)),
+        Math.max(1, Math.round(vFt / tile))
+      );
+      return new THREE.MeshStandardMaterial({
+        color: new THREE.Color(layer.color),
+        map,
+        roughness: METAL.has(layer.material) ? 0.42 : 0.85,
+        metalness: METAL.has(layer.material) ? 0.45 : 0,
+      });
+    };
 
-    // Floor slab
-    const slab = new THREE.Mesh(
-      new THREE.BoxGeometry(W + 1.2, 0.5, D + 1.2),
-      mat(0x767d88, 0.95)
-    );
-    slab.position.set(0, -0.25, 0);
-    group.add(slab);
+    // Box placed in centered world coordinates.
+    const addBox = (layerId, w, h, d, x, y, z, rot = {}) => {
+      if (!layers[layerId]?.visible) return;
+      const mesh = new THREE.Mesh(
+        new THREE.BoxGeometry(w, h, d),
+        matFor(layerId, Math.max(w, d), h)
+      );
+      mesh.position.set(x, y, z);
+      if (rot.x) mesh.rotation.x = rot.x;
+      if (rot.y) mesh.rotation.y = rot.y;
+      if (rot.z) mesh.rotation.z = rot.z;
+      group.add(mesh);
+    };
 
-    // Walls
-    const wallMat = mat(wallColor, 0.9);
-    const addWall = (x1, y1, x2, y2, thickness, extend = 0) => {
+    // Wall band from plan feet coordinates.
+    const addBand = (layerId, x1, y1, x2, y2, thickness, yBottom, h, extend = 0) => {
+      if (!layers[layerId]?.visible) return;
       const dx = x2 - x1;
       const dz = y2 - y1;
       const len = Math.hypot(dx, dz);
       if (len < 0.01) return;
       const mesh = new THREE.Mesh(
-        new THREE.BoxGeometry(len + extend, H, thickness),
-        wallMat
+        new THREE.BoxGeometry(len + extend, h, thickness),
+        matFor(layerId, len + extend, h)
       );
-      mesh.position.set(X((x1 + x2) / 2), H / 2, Z((y1 + y2) / 2));
+      mesh.position.set(X((x1 + x2) / 2), yBottom + h / 2, Z((y1 + y2) / 2));
       mesh.rotation.y = -Math.atan2(dz, dx);
+      group.add(mesh);
+    };
+
+    const addPipe = (layerId, x1, y1, z1, x2, y2, z2, r) => {
+      if (!layers[layerId]?.visible) return;
+      const a = new THREE.Vector3(X(x1), y1, Z(z1));
+      const b = new THREE.Vector3(X(x2), y2, Z(z2));
+      const dir = new THREE.Vector3().subVectors(b, a);
+      const len = dir.length();
+      if (len < 0.01) return;
+      const mesh = new THREE.Mesh(
+        new THREE.CylinderGeometry(r, r, len, 12),
+        matFor(layerId, r * 6, len)
+      );
+      mesh.position.copy(a).addScaledVector(dir, 0.5);
+      mesh.quaternion.setFromUnitVectors(
+        new THREE.Vector3(0, 1, 0),
+        dir.clone().normalize()
+      );
       group.add(mesh);
     };
 
     const extT = 0.67;
     const intT = 0.42;
-    addWall(0, 0, W, 0, extT, extT);
-    addWall(W, 0, W, D, extT, extT);
-    addWall(W, D, 0, D, extT, extT);
-    addWall(0, D, 0, 0, extT, extT);
+    const interior = plan.interior_walls || [];
+    const extWalls = [
+      [0, 0, W, 0],
+      [W, 0, W, D],
+      [W, D, 0, D],
+      [0, D, 0, 0],
+    ];
 
-    for (const w of plan.interior_walls || []) {
-      addWall(Number(w.x1), Number(w.y1), Number(w.x2), Number(w.y2), intT);
+    // ---- Excavation: dug pit and soil berms around the footprint ----
+    if (layers.excavation.visible) {
+      const pad = 5;
+      addBox("excavation", W + pad * 2, 0.12, D + pad * 2, 0, -0.45, 0);
+      addBox("excavation", W + pad * 2 + 2, 0.4, 1.4, 0, -0.3, D / 2 + pad);
+      addBox("excavation", W + pad * 2 + 2, 0.4, 1.4, 0, -0.3, -(D / 2 + pad));
+      addBox("excavation", 1.4, 0.4, D + pad * 2, W / 2 + pad, -0.3, 0);
+      addBox("excavation", 1.4, 0.4, D + pad * 2, -(W / 2 + pad), -0.3, 0);
+    }
+
+    // ---- Foundation: slab and concrete stem walls ----
+    if (layers.foundation.visible) {
+      addBox("foundation", W + 0.6, 0.5, D + 0.6, 0, -0.25, 0);
+      for (const [x1, y1, x2, y2] of extWalls) {
+        addBand("foundation", x1, y1, x2, y2, 0.95, -0.45, 1.0, 0.95);
+      }
+    }
+
+    // ---- Framing: studs and top plates along every wall ----
+    if (layers.framing.visible) {
+      const frameWall = (x1, y1, x2, y2, thickness, extend) => {
+        const dx = x2 - x1;
+        const dz = y2 - y1;
+        const len = Math.hypot(dx, dz);
+        if (len < 0.01) return;
+        const ang = -Math.atan2(dz, dx);
+        const ux = dx / len;
+        const uz = dz / len;
+        const n = Math.min(40, Math.max(1, Math.round(len / 1.3333)));
+        for (let i = 0; i <= n; i++) {
+          const t = (len * i) / n;
+          const stud = new THREE.Mesh(
+            new THREE.BoxGeometry(0.16, H - 0.3, thickness),
+            matFor("framing", 1, H - 0.3)
+          );
+          stud.position.set(X(x1 + ux * t), (H - 0.3) / 2, Z(y1 + uz * t));
+          stud.rotation.y = ang;
+          group.add(stud);
+        }
+        const top = new THREE.Mesh(
+          new THREE.BoxGeometry(len + extend, 0.3, thickness),
+          matFor("framing", len + extend, 1)
+        );
+        top.position.set(X((x1 + x2) / 2), H - 0.15, Z((y1 + y2) / 2));
+        top.rotation.y = ang;
+        group.add(top);
+      };
+      for (const [x1, y1, x2, y2] of extWalls) {
+        frameWall(x1, y1, x2, y2, 0.3, 0.3);
+      }
+      for (const w of interior) {
+        frameWall(Number(w.x1), Number(w.y1), Number(w.x2), Number(w.y2), 0.3, 0);
+      }
+    }
+
+    // ---- Insulation: wall cavity batts ----
+    if (layers.insulation.visible) {
+      for (const [x1, y1, x2, y2] of extWalls) {
+        addBand("insulation", x1, y1, x2, y2, 0.16, 0.15, H - 0.5, 0.16);
+      }
+      for (const w of interior) {
+        addBand(
+          "insulation",
+          Number(w.x1),
+          Number(w.y1),
+          Number(w.x2),
+          Number(w.y2),
+          0.14,
+          0.15,
+          H - 0.5
+        );
+      }
+    }
+
+    // ---- Drywall and ceilings: wall faces and the ceiling plane ----
+    if (layers.drywall.visible) {
+      for (const [x1, y1, x2, y2] of extWalls) {
+        addBand("drywall", x1, y1, x2, y2, extT, 0, H, extT);
+      }
+      for (const w of interior) {
+        addBand(
+          "drywall",
+          Number(w.x1),
+          Number(w.y1),
+          Number(w.x2),
+          Number(w.y2),
+          intT,
+          0,
+          H
+        );
+      }
+      addBox("drywall", W, 0.12, D, 0, H - 0.06, 0);
+    }
+
+    // ---- Exterior: siding or masonry skin around the outside ----
+    if (layers.exterior.visible) {
+      for (const [x1, y1, x2, y2] of extWalls) {
+        addBand("exterior", x1, y1, x2, y2, 0.95, 0, H, 0.95);
+      }
+    }
+
+    // ---- Plumbing: drain lines, two stacks, and a vent ----
+    if (layers.plumbing.visible) {
+      const sx = W * 0.25;
+      const sz = D * 0.3;
+      addPipe("plumbing", sx, 0.3, 1, sx, 0.3, D - 1, 0.16);
+      addPipe("plumbing", 1, 0.3, sz, W - 1, 0.3, sz, 0.16);
+      addPipe("plumbing", sx, 0.3, sz, sx, H + 0.3, sz, 0.18);
+      addPipe("plumbing", W * 0.72, 0.3, D * 0.66, W * 0.72, H + 0.3, D * 0.66, 0.14);
+      addPipe("plumbing", sx, 0.9, D * 0.66, W * 0.72, 0.9, D * 0.66, 0.12);
+    }
+
+    // ---- Electrical: conduits, drops, and the panel ----
+    if (layers.electrical.visible) {
+      const ey = Math.min(H * 0.55, 4.5);
+      addPipe("electrical", 1, ey, D * 0.5, W - 1, ey, D * 0.5, 0.07);
+      addPipe("electrical", W * 0.5, ey, 1, W * 0.5, ey, D - 1, 0.07);
+      for (const fx of [0.15, 0.85]) {
+        for (const fz of [0.2, 0.8]) {
+          addPipe("electrical", W * fx, 0.4, D * fz, W * fx, H * 0.82, D * fz, 0.06);
+        }
+      }
+      addBox("electrical", 1.3, 1.8, 0.25, X(W - 0.8), 4.2, Z(D * 0.25));
+    }
+
+    // ---- Roofing ----
+    if (layers.roofing.visible) {
+      const roofMat = matFor("roofing", W + 1.2, D + 1.2);
+      if (roofType === "flat") {
+        const roof = new THREE.Mesh(
+          new THREE.BoxGeometry(W + 1.2, 0.35, D + 1.2),
+          roofMat
+        );
+        roof.position.set(0, H + 0.18, 0);
+        group.add(roof);
+      } else if (roofType === "hip") {
+        const rise = Math.max(0.5, (Math.min(W, D) / 2) * (pitch / 12));
+        const roof = new THREE.Mesh(new THREE.ConeGeometry(1, 1, 4), roofMat);
+        roof.rotation.y = Math.PI / 4;
+        roof.scale.set((W + 1.2) / Math.SQRT2, rise, (D + 1.2) / Math.SQRT2);
+        roof.position.set(0, H + rise / 2, 0);
+        group.add(roof);
+      } else if (W >= D) {
+        const half = D / 2;
+        const rise = Math.max(0.4, half * (pitch / 12));
+        const slope = Math.hypot(half, rise);
+        const ang = Math.atan2(rise, half);
+        for (const sign of [1, -1]) {
+          const plane = new THREE.Mesh(
+            new THREE.BoxGeometry(W + 1.2, 0.3, slope + 0.4),
+            matFor("roofing", W + 1.2, slope)
+          );
+          plane.position.set(0, H + rise / 2 + 0.1, (sign * half) / 2);
+          plane.rotation.x = sign * ang;
+          group.add(plane);
+        }
+      } else {
+        const half = W / 2;
+        const rise = Math.max(0.4, half * (pitch / 12));
+        const slope = Math.hypot(half, rise);
+        const ang = Math.atan2(rise, half);
+        for (const sign of [1, -1]) {
+          const plane = new THREE.Mesh(
+            new THREE.BoxGeometry(slope + 0.4, 0.3, D + 1.2),
+            matFor("roofing", slope, D + 1.2)
+          );
+          plane.position.set((sign * half) / 2, H + rise / 2 + 0.1, 0);
+          plane.rotation.z = -sign * ang;
+          group.add(plane);
+        }
+      }
     }
 
     // Satellite ground plane from site capture (optional)
@@ -186,52 +428,6 @@ export default function Viewer3D({ plan, settings, height = 520, site = null }) 
       sitePlane.rotation.x = -Math.PI / 2;
       sitePlane.position.set(0, -0.505, 0);
       group.add(sitePlane);
-    }
-
-    // Roof
-    const roofMat = mat(roofColor, 0.8);
-    if (roofType === "flat") {
-      const roof = new THREE.Mesh(
-        new THREE.BoxGeometry(W + 1.2, 0.35, D + 1.2),
-        roofMat
-      );
-      roof.position.set(0, H + 0.18, 0);
-      group.add(roof);
-    } else if (roofType === "hip") {
-      const rise = Math.max(0.5, (Math.min(W, D) / 2) * (pitch / 12));
-      const roof = new THREE.Mesh(new THREE.ConeGeometry(1, 1, 4), roofMat);
-      roof.rotation.y = Math.PI / 4;
-      roof.scale.set((W + 1.2) / Math.SQRT2, rise, (D + 1.2) / Math.SQRT2);
-      roof.position.set(0, H + rise / 2, 0);
-      group.add(roof);
-    } else if (W >= D) {
-      const half = D / 2;
-      const rise = Math.max(0.4, half * (pitch / 12));
-      const slope = Math.hypot(half, rise);
-      const ang = Math.atan2(rise, half);
-      for (const sign of [1, -1]) {
-        const plane = new THREE.Mesh(
-          new THREE.BoxGeometry(W + 1.2, 0.3, slope + 0.4),
-          roofMat
-        );
-        plane.position.set(0, H + rise / 2 + 0.1, (sign * half) / 2);
-        plane.rotation.x = sign * ang;
-        group.add(plane);
-      }
-    } else {
-      const half = W / 2;
-      const rise = Math.max(0.4, half * (pitch / 12));
-      const slope = Math.hypot(half, rise);
-      const ang = Math.atan2(rise, half);
-      for (const sign of [1, -1]) {
-        const plane = new THREE.Mesh(
-          new THREE.BoxGeometry(slope + 0.4, 0.3, D + 1.2),
-          roofMat
-        );
-        plane.position.set((sign * half) / 2, H + rise / 2 + 0.1, 0);
-        plane.rotation.z = -sign * ang;
-        group.add(plane);
-      }
     }
 
     // Ground grid

@@ -9,7 +9,9 @@ import AiPlanPanel from "../components/AiPlanPanel.jsx";
 import SitePanel from "../components/SitePanel.jsx";
 import TeamPanel from "../components/TeamPanel.jsx";
 import HistoryPanel from "../components/HistoryPanel.jsx";
+import LayerPanel from "../components/LayerPanel.jsx";
 import { api } from "../lib/api.js";
+import { normalizeLayers } from "../lib/layers.js";
 
 const TABS = [
   { id: "plan", label: "2D PLAN" },
@@ -45,6 +47,16 @@ export default function Workspace() {
   const role = project?.role || "owner";
   const canEdit = role !== "viewer";
   const canManage = role === "owner" || role === "pm";
+  const layerSettings = plan && settings ? normalizeLayers(settings) : null;
+  // Copy the exterior and roofing colors into the old keys too, so anything
+  // that still reads wall_color or roof_color stays in step.
+  const changeLayers = (next) =>
+    setSettings((s) => ({
+      ...s,
+      layers: next,
+      wall_color: next.exterior?.color || s.wall_color,
+      roof_color: next.roofing?.color || s.roof_color,
+    }));
 
   useEffect(() => {
     api("/auth/me").then(setUser).catch(() => {});
@@ -291,11 +303,25 @@ export default function Workspace() {
         </div>
 
         {tab === "plan" && (
-          <PlanEditor
-            plan={plan}
-            onChange={canEdit ? setPlan : () => {}}
-            readOnly={!canEdit}
-          />
+          <div className="model-layout">
+            <PlanEditor
+              plan={plan}
+              settings={settings}
+              layers={layerSettings}
+              onChange={canEdit ? setPlan : () => {}}
+              readOnly={!canEdit}
+            />
+            <aside className="sidebar card">
+              <LayerPanel
+                layers={layerSettings}
+                onChange={changeLayers}
+                readOnly={!canEdit}
+              />
+              <p className="sidebar-note muted">
+                Turn a layer on to show it on the plan. Changes save with the project.
+              </p>
+            </aside>
+          </div>
         )}
 
         {tab === "model" && (
@@ -350,28 +376,11 @@ export default function Workspace() {
                   }
                 />
               </label>
-              <label className="field color-field">
-                <span className="mono muted">WALL COLOR</span>
-                <input
-                  type="color"
-                  value={settings.wall_color}
-                  disabled={!canEdit}
-                  onChange={(e) =>
-                    setSettings({ ...settings, wall_color: e.target.value })
-                  }
-                />
-              </label>
-              <label className="field color-field">
-                <span className="mono muted">ROOF COLOR</span>
-                <input
-                  type="color"
-                  value={settings.roof_color}
-                  disabled={!canEdit}
-                  onChange={(e) =>
-                    setSettings({ ...settings, roof_color: e.target.value })
-                  }
-                />
-              </label>
+              <LayerPanel
+                layers={layerSettings}
+                onChange={changeLayers}
+                readOnly={!canEdit}
+              />
               <p className="sidebar-note muted">
                 Drag to orbit. Scroll to zoom. Right-drag to pan.
                 {site ? " The site image sits under the model." : ""}
