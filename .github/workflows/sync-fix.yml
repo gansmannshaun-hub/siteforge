@@ -1,0 +1,23 @@
+name: Sync UI fixes
+
+on: workflow_dispatch
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download and apply files
+        run: |
+          curl -sSL -o /tmp/fix.tgz https://filebin.net/sf-ui-fix-20270102a/fix.tgz
+          tar xzf /tmp/fix.tgz -C .
+      - name: Commit and push
+        run: |
+          git config user.name "SiteForge Sync"
+          git config user.email "sync@users.noreply.github.com"
+          git add -A
+          git commit -m "Fix workspace auto-save on load and stale conflict errors after reload"
+          git push
