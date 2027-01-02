@@ -173,7 +173,9 @@ export default function AiPlanPanel({
 
       {shown && (
         <div className="card">
-          <div className="mono muted">LATEST RESULT · {shown.filename}</div>
+          <div className="mono muted">
+            LATEST RESULT · <span className="file-name">{shown.filename}</span>
+          </div>
           <p>{shown.summary}</p>
           <div className="stat-row">
             <div className="stat">

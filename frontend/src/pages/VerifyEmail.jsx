@@ -8,7 +8,9 @@ export default function VerifyEmail() {
   const token = params.get("token") || "";
   const [state, setState] = useState(token ? "loading" : "error");
   const [message, setMessage] = useState(
-    token ? "" : "This verification link has no token."
+    token
+      ? ""
+      : "This verification link is incomplete. Open the link in your email again."
   );
 
   useEffect(() => {
@@ -28,7 +30,11 @@ export default function VerifyEmail() {
       .catch((err) => {
         if (!cancelled) {
           setState("error");
-          setMessage(err.message);
+          setMessage(
+            err.status === 422
+              ? "This verification link is invalid or has expired."
+              : err.message
+          );
         }
       });
     return () => {
