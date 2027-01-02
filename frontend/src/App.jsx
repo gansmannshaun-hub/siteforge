@@ -6,6 +6,8 @@ import Workspace from "./pages/Workspace.jsx";
 import Shared from "./pages/Shared.jsx";
 import Billing from "./pages/Billing.jsx";
 import Invite from "./pages/Invite.jsx";
+import ResetPassword from "./pages/ResetPassword.jsx";
+import VerifyEmail from "./pages/VerifyEmail.jsx";
 import { getToken } from "./lib/api.js";
 
 function Protected({ children }) {
@@ -44,6 +46,8 @@ export default function App() {
           }
         />
         <Route path="/invite/:token" element={<Invite />} />
+        <Route path="/reset-password" element={<ResetPassword />} />
+        <Route path="/verify-email" element={<VerifyEmail />} />
         <Route path="/share/:token" element={<Shared />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>

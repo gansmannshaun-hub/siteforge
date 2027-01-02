@@ -33,12 +33,15 @@ export async function api(path, opts = {}) {
     const detail = data && typeof data === "object" ? data.detail : null;
     let msg;
     if (typeof detail === "string") msg = detail;
+    else if (detail && typeof detail === "object" && typeof detail.message === "string")
+      msg = detail.message;
     else if (Array.isArray(detail))
       msg = detail.map((d) => d.msg || JSON.stringify(d)).join("; ");
     else msg = `Request failed (${res.status})`;
     if (res.status === 401 && auth) setToken(null);
     const err = new Error(msg);
     err.status = res.status;
+    err.detail = detail;
     throw err;
   }
   return data;

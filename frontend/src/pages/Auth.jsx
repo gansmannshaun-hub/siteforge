@@ -14,13 +14,30 @@ export default function Auth() {
   const [email, setEmail] = useState(params.get("email") || "");
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
+
+  const switchMode = (nextMode) => {
+    setMode(nextMode);
+    setError("");
+    setNotice("");
+  };
 
   const submit = async (e) => {
     e.preventDefault();
     setError("");
+    setNotice("");
     setBusy(true);
     try {
+      if (mode === "forgot") {
+        const data = await api("/auth/forgot-password", {
+          method: "POST",
+          body: { email },
+          auth: false,
+        });
+        setNotice(data.message || "Check your email for a reset link.");
+        return;
+      }
       const body =
         mode === "register"
           ? { name, email, password }
@@ -36,13 +53,38 @@ export default function Auth() {
     }
   };
 
+  const heading =
+    mode === "forgot"
+      ? "Reset your password"
+      : mode === "register"
+        ? "Create your account"
+        : "Sign in";
+  const kicker =
+    mode === "forgot"
+      ? "RESET PASSWORD"
+      : mode === "register"
+        ? "NEW ACCOUNT"
+        : "WELCOME BACK";
+  const buttonLabel =
+    mode === "forgot"
+      ? "Send reset link"
+      : mode === "register"
+        ? "Create account"
+        : "Sign in";
+
   return (
     <div className="site">
       <TopBar />
       <main className="container auth-wrap">
         <div className="card auth-card">
-          <div className="mono accent">{mode === "register" ? "NEW ACCOUNT" : "WELCOME BACK"}</div>
-          <h1 className="serif">{mode === "register" ? "Create your account" : "Sign in"}</h1>
+          <div className="mono accent">{kicker}</div>
+          <h1 className="serif">{heading}</h1>
+          {mode === "forgot" && (
+            <p className="muted">
+              Enter your email address. We will send you a link to choose a new
+              password.
+            </p>
+          )}
           <form onSubmit={submit} className="form">
             {mode === "register" && (
               <label className="field">
@@ -68,42 +110,61 @@ export default function Auth() {
                 autoComplete="email"
               />
             </label>
-            <label className="field">
-              <span className="mono muted">
-                PASSWORD{mode === "register" ? " (MIN 8 CHARACTERS)" : ""}
-              </span>
-              <input
-                className="input"
-                type="password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                required
-                minLength={mode === "register" ? 8 : 1}
-                autoComplete={mode === "register" ? "new-password" : "current-password"}
-              />
-            </label>
+            {mode !== "forgot" && (
+              <label className="field">
+                <span className="mono muted">
+                  PASSWORD{mode === "register" ? " (MIN 8 CHARACTERS)" : ""}
+                </span>
+                <input
+                  className="input"
+                  type="password"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  required
+                  minLength={mode === "register" ? 8 : 1}
+                  autoComplete={
+                    mode === "register" ? "new-password" : "current-password"
+                  }
+                />
+              </label>
+            )}
             {error && <div className="notice error">{error}</div>}
+            {notice && <div className="notice">{notice}</div>}
             <button className="btn btn-primary btn-lg" type="submit" disabled={busy}>
-              {busy ? "Please wait…" : mode === "register" ? "Create account" : "Sign in"}
+              {busy ? "Please wait…" : buttonLabel}
             </button>
           </form>
           <div className="auth-switch muted">
-            {mode === "register" ? (
+            {mode === "forgot" ? (
+              <>
+                Remembered your password?{" "}
+                <button className="link-btn" onClick={() => switchMode("login")}>
+                  Sign in
+                </button>
+              </>
+            ) : mode === "register" ? (
               <>
                 Already have an account?{" "}
-                <button className="link-btn" onClick={() => setMode("login")}>
+                <button className="link-btn" onClick={() => switchMode("login")}>
                   Sign in
                 </button>
               </>
             ) : (
               <>
                 No account yet?{" "}
-                <button className="link-btn" onClick={() => setMode("register")}>
+                <button className="link-btn" onClick={() => switchMode("register")}>
                   Create one
                 </button>
               </>
             )}
           </div>
+          {mode === "login" && (
+            <div className="auth-switch">
+              <button className="link-btn mono muted" onClick={() => switchMode("forgot")}>
+                Forgot password?
+              </button>
+            </div>
+          )}
           <div className="auth-switch">
             <Link to="/" className="mono muted">
               ← Back to home

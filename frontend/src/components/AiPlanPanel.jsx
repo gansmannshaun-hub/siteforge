@@ -2,8 +2,14 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../lib/api.js";
 import { fmtFtIn } from "../lib/plan.js";
 
-const MAX_BYTES = 8 * 1024 * 1024;
-const ALLOWED = ["image/png", "image/jpeg", "image/webp"];
+const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
+const MAX_PDF_BYTES = 15 * 1024 * 1024;
+const ALLOWED = [
+  "image/png",
+  "image/jpeg",
+  "image/webp",
+  "application/pdf",
+];
 
 function mediaTypeOf(file) {
   const t = (file.type || "").toLowerCase();
@@ -12,6 +18,7 @@ function mediaTypeOf(file) {
   if (name.endsWith(".png")) return "image/png";
   if (name.endsWith(".jpg") || name.endsWith(".jpeg")) return "image/jpeg";
   if (name.endsWith(".webp")) return "image/webp";
+  if (name.endsWith(".pdf")) return "application/pdf";
   return "";
 }
 
@@ -24,7 +31,13 @@ function readAsDataUrl(file) {
   });
 }
 
-export default function AiPlanPanel({ projectId, canEdit, onApplied }) {
+export default function AiPlanPanel({
+  projectId,
+  canEdit,
+  baseUpdatedAt,
+  onApplied,
+  onConflict,
+}) {
   const [docs, setDocs] = useState([]);
   const [active, setActive] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -52,11 +65,16 @@ export default function AiPlanPanel({ projectId, canEdit, onApplied }) {
     setNotice("");
     const media_type = mediaTypeOf(file);
     if (!media_type) {
-      setError("Upload a PNG, JPG, or WebP plan image.");
+      setError("Upload a PNG, JPG, WebP, or PDF plan file.");
       return;
     }
-    if (file.size > MAX_BYTES) {
-      setError("The image is too large (max 8 MB).");
+    const isPdf = media_type === "application/pdf";
+    if (file.size > (isPdf ? MAX_PDF_BYTES : MAX_IMAGE_BYTES)) {
+      setError(
+        isPdf
+          ? "The PDF is too large (max 15 MB)."
+          : "The image is too large (max 8 MB)."
+      );
       return;
     }
     setBusy(true);
@@ -88,10 +106,12 @@ export default function AiPlanPanel({ projectId, canEdit, onApplied }) {
     try {
       const data = await api(`/projects/${projectId}/documents/${doc.id}/apply`, {
         method: "POST",
+        body: { base_updated_at: baseUpdatedAt },
       });
       onApplied?.(data.project);
       setNotice("Applied to the plan. Open 2D PLAN to check the walls.");
     } catch (e) {
+      if (e.status === 409 && e.detail?.current) onConflict?.(e.detail.current);
       setError(e.message);
     } finally {
       setApplying("");
@@ -115,9 +135,10 @@ export default function AiPlanPanel({ projectId, canEdit, onApplied }) {
     <div className="panel-stack">
       <div className="card">
         <div className="mono muted">AI PLAN VISION</div>
-        <h2 className="serif">Read a floor plan image</h2>
+        <h2 className="serif">Read a floor plan image or PDF</h2>
         <p className="muted">
-          Upload a floor plan as a PNG, JPG, or WebP file (max 8 MB). The AI
+          Upload a floor plan as a PNG, JPG, or WebP image (max 8 MB), or a
+          PDF (max 15 MB). For a PDF, the AI reads the first page. The AI
           reads the building size and the interior walls. Nothing changes in
           your plan until you click apply.
         </p>
@@ -129,10 +150,10 @@ export default function AiPlanPanel({ projectId, canEdit, onApplied }) {
               ref={inputRef}
               className="input"
               type="file"
-              accept="image/png,image/jpeg,image/webp"
+              accept="image/png,image/jpeg,image/webp,application/pdf,.pdf"
               disabled={busy}
               onChange={(e) => upload(e.target.files && e.target.files[0])}
-              aria-label="Floor plan image"
+              aria-label="Floor plan image or PDF"
             />
             {busy && <span className="mono accent">ANALYZING… THIS CAN TAKE UP TO A MINUTE</span>}
           </div>

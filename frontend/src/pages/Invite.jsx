@@ -10,7 +10,6 @@ export default function Invite() {
   const [invite, setInvite] = useState(null);
   const [user, setUser] = useState(null);
   const [error, setError] = useState("");
-  const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
@@ -73,7 +72,6 @@ export default function Invite() {
                 <b>{invite.role}</b>.
               </p>
               {error && <div className="notice error">{error}</div>}
-              {notice && <div className="notice">{notice}</div>}
 
               {invite.accepted ? (
                 <div className="notice">

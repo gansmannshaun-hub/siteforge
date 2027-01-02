@@ -18,6 +18,28 @@ export default function Dashboard() {
     depth_ft: 28,
   });
   const [busy, setBusy] = useState(false);
+  const [verifyBusy, setVerifyBusy] = useState(false);
+  const [verifyNotice, setVerifyNotice] = useState("");
+  const [verifyError, setVerifyError] = useState("");
+
+  const resendVerification = async () => {
+    setVerifyError("");
+    setVerifyNotice("");
+    setVerifyBusy(true);
+    try {
+      const r = await api("/auth/resend-verification", { method: "POST" });
+      if (r.already_verified) {
+        setUser((u) => (u ? { ...u, email_verified: true } : u));
+        setVerifyNotice("Your email address is already verified.");
+      } else {
+        setVerifyNotice("Verification email sent. Check your inbox.");
+      }
+    } catch (err) {
+      setVerifyError(err.message);
+    } finally {
+      setVerifyBusy(false);
+    }
+  };
 
   const load = () => {
     setError("");
@@ -81,6 +103,21 @@ export default function Dashboard() {
           </button>
         </div>
 
+        {user && user.email_verified === false && (
+          <div className="notice">
+            Your email address is not verified yet. Check your inbox for the
+            link.{" "}
+            <button
+              className="btn btn-ghost btn-sm"
+              onClick={resendVerification}
+              disabled={verifyBusy}
+            >
+              {verifyBusy ? "Sending…" : "Resend verification email"}
+            </button>
+          </div>
+        )}
+        {verifyNotice && <div className="notice">{verifyNotice}</div>}
+        {verifyError && <div className="notice error">{verifyError}</div>}
         {error && <div className="notice error">{error}</div>}
 
         {showForm && (

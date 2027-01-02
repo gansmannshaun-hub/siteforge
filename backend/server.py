@@ -28,22 +28,29 @@ from typing import Any, Optional
 import bcrypt
 import jwt
 from dotenv import load_dotenv
-from fastapi import APIRouter, Depends, FastAPI, HTTPException
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import Response
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 import billing
+import integrations
+import observability
+import rate_limit
 import routes_ai
+import routes_auth
 import routes_billing
 import routes_email
+import routes_history
 import routes_site
 import routes_team
 import store
 
 ROOT = Path(__file__).resolve().parent
 load_dotenv(ROOT / ".env")
+observability.init_error_reporting()
 
 JWT_SECRET = os.environ.get("JWT_SECRET", "").strip()
 if len(JWT_SECRET) < 32:
@@ -138,10 +145,11 @@ def verify_password(pw: str, hashed: str) -> bool:
         return False
 
 
-def create_token(user_id: str, email: str) -> str:
+def create_token(user_id: str, email: str, session_version: int = 1) -> str:
     payload = {
         "sub": user_id,
         "email": email,
+        "sv": int(session_version or 1),
         "exp": datetime.now(timezone.utc) + timedelta(days=JWT_TTL_DAYS),
         "iat": datetime.now(timezone.utc),
     }
@@ -173,6 +181,7 @@ class ProjectUpdate(BaseModel):
     address: Optional[str] = None
     plan: Optional[dict[str, Any]] = None
     settings: Optional[dict[str, Any]] = None
+    base_updated_at: Optional[str] = None
 
 
 # ============================ Validation ============================
@@ -366,6 +375,30 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+
+@app.middleware("http")
+async def log_server_errors(request: Request, call_next):
+    response = await call_next(request)
+    if response.status_code >= 500 and response.status_code != 503:
+        observability.log_error(
+            "Request failed",
+            method=request.method,
+            path=request.url.path,
+            status=response.status_code,
+        )
+    return response
+
+
+@app.exception_handler(Exception)
+async def unhandled_error(request: Request, exc: Exception):
+    observability.report_exception(
+        exc, "Unhandled API error", method=request.method, path=request.url.path
+    )
+    return JSONResponse(
+        status_code=500,
+        content={"detail": "Server error. The team was notified."},
+    )
+
 api = APIRouter(prefix="/api")
 security = HTTPBearer(auto_error=False)
 
@@ -383,12 +416,21 @@ def get_current_user(
         raise HTTPException(401, "Invalid or expired token")
     with db_conn() as conn:
         row = conn.execute(
-            "SELECT id, email, name, created_at FROM users WHERE id = ?",
+            "SELECT id, email, name, created_at, email_verified, session_version "
+            "FROM users WHERE id = ?",
             (payload.get("sub"),),
         ).fetchone()
     if not row:
         raise HTTPException(401, "User not found")
-    return dict(row)
+    if int(payload.get("sv", 1)) != int(row["session_version"] or 1):
+        raise HTTPException(401, "Session expired. Sign in again.")
+    return {
+        "id": row["id"],
+        "email": row["email"],
+        "name": row["name"],
+        "created_at": row["created_at"],
+        "email_verified": bool(row["email_verified"]),
+    }
 
 
 def default_plan(width: float = 40.0, depth: float = 28.0) -> dict[str, Any]:
@@ -433,7 +475,8 @@ def health() -> dict[str, Any]:
 # ---------- Auth ----------
 
 @api.post("/auth/register")
-def register(payload: RegisterIn) -> dict[str, Any]:
+def register(payload: RegisterIn, request: Request) -> dict[str, Any]:
+    rate_limit.check(request, "register")
     email = payload.email.strip().lower()
     name = payload.name.strip()
     if not EMAIL_RE.match(email):
@@ -448,20 +491,37 @@ def register(payload: RegisterIn) -> dict[str, Any]:
             raise HTTPException(400, "An account with this email already exists")
         uid = str(uuid.uuid4())
         now = now_iso()
+        verified = 1 if not integrations.email_configured() else 0
         conn.execute(
-            "INSERT INTO users (id, email, name, password_hash, created_at) VALUES (?,?,?,?,?)",
-            (uid, email, name[:80], hash_password(payload.password), now),
+            "INSERT INTO users (id, email, name, password_hash, created_at, email_verified) "
+            "VALUES (?,?,?,?,?,?)",
+            (uid, email, name[:80], hash_password(payload.password), now, verified),
         )
-    user = {"id": uid, "email": email, "name": name[:80], "created_at": now}
-    return {"token": create_token(uid, email), "user": user}
+        user = {
+            "id": uid,
+            "email": email,
+            "name": name[:80],
+            "created_at": now,
+            "email_verified": bool(verified),
+        }
+        verification: dict[str, Any] = {"sent": False}
+        if not verified:
+            verification = routes_auth.send_verification_email(conn, user)
+    return {
+        "token": create_token(uid, email),
+        "user": user,
+        "verification_sent": bool(verification.get("sent")),
+    }
 
 
 @api.post("/auth/login")
-def login(payload: LoginIn) -> dict[str, Any]:
+def login(payload: LoginIn, request: Request) -> dict[str, Any]:
+    rate_limit.check(request, "login")
     email = payload.email.strip().lower()
     with db_conn() as conn:
         row = conn.execute(
-            "SELECT id, email, name, password_hash, created_at FROM users WHERE email = ?",
+            "SELECT id, email, name, password_hash, created_at, email_verified, session_version "
+            "FROM users WHERE email = ?",
             (email,),
         ).fetchone()
     if not row or not verify_password(payload.password, row["password_hash"]):
@@ -471,8 +531,12 @@ def login(payload: LoginIn) -> dict[str, Any]:
         "email": row["email"],
         "name": row["name"],
         "created_at": row["created_at"],
+        "email_verified": bool(row["email_verified"]),
     }
-    return {"token": create_token(row["id"], row["email"]), "user": user}
+    return {
+        "token": create_token(row["id"], row["email"], row["session_version"]),
+        "user": user,
+    }
 
 
 @api.get("/auth/me")
@@ -552,6 +616,18 @@ def update_project(
 ) -> dict[str, Any]:
     with db_conn() as conn:
         row, role = store.get_project_row(conn, pid, user, store.EDIT_ROLES)
+        if (
+            payload.base_updated_at is not None
+            and payload.base_updated_at != row["updated_at"]
+        ):
+            raise HTTPException(
+                409,
+                detail={
+                    "message": "This project changed since you opened it. "
+                    "Reload the latest version before you save.",
+                    "current": project_to_dict(row, role),
+                },
+            )
         plan = json.loads(row["plan"])
         settings = json.loads(row["settings"])
         name = row["name"]
@@ -567,6 +643,15 @@ def update_project(
             plan = clean_plan(payload.plan)
         if payload.settings is not None:
             settings = clean_settings(payload.settings, settings)
+        if payload.plan is not None or payload.settings is not None:
+            store.save_plan_version(
+                conn,
+                row,
+                f"Before edit by {user['email']}",
+                user["email"],
+                actor_id=user["id"],
+                coalesce=True,
+            )
         now = now_iso()
         conn.execute(
             "UPDATE projects SET name=?, address=?, plan=?, settings=?, updated_at=? WHERE id=?",
@@ -672,7 +757,9 @@ def project_takeoff_csv(
 ctx = SimpleNamespace(
     db_conn=db_conn,
     get_current_user=get_current_user,
+    hash_password=hash_password,
     clean_plan=clean_plan,
+    clean_settings=clean_settings,
     compute_takeoff=compute_takeoff,
     project_to_dict=project_to_dict,
     now_iso=now_iso,
@@ -682,8 +769,32 @@ app.include_router(routes_ai.build_ai_router(ctx))
 app.include_router(routes_site.build_site_router(ctx))
 app.include_router(routes_billing.build_billing_router(ctx))
 app.include_router(routes_email.build_email_router(ctx))
+app.include_router(routes_history.build_history_router(ctx))
+app.include_router(routes_auth.build_auth_router(ctx))
 
 app.include_router(api)
+
+
+# ============================ Frontend ============================
+
+FRONTEND_DIST = ROOT.parent / "frontend" / "dist"
+if (FRONTEND_DIST / "index.html").is_file():
+    _assets_dir = FRONTEND_DIST / "assets"
+    if _assets_dir.is_dir():
+        app.mount("/assets", StaticFiles(directory=_assets_dir), name="assets")
+
+    @app.get("/{full_path:path}", include_in_schema=False)
+    def serve_frontend(full_path: str):
+        if full_path.startswith("api/") or full_path == "api":
+            raise HTTPException(404, "Not found")
+        candidate = (FRONTEND_DIST / full_path).resolve()
+        try:
+            candidate.relative_to(FRONTEND_DIST.resolve())
+        except ValueError:
+            raise HTTPException(404, "Not found")
+        if full_path and candidate.is_file():
+            return FileResponse(candidate)
+        return FileResponse(FRONTEND_DIST / "index.html")
 
 
 # ============================ Seed ============================
