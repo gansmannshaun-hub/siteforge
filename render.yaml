@@ -1,0 +1,42 @@
+# Render blueprint for SiteForge.
+#
+# One web service serves the API and the built web app, so /api calls stay on
+# the same address and need no CORS setup. The disk keeps the SQLite database
+# between deploys. A persistent disk needs a paid instance type (starter or
+# higher).
+#
+# To deploy: push this file to GitHub, open Render, choose New > Blueprint,
+# and pick the repository. Set the secret values in the Render dashboard.
+services:
+  - type: web
+    name: siteforge
+    runtime: python
+    plan: starter
+    buildCommand: pip install -r backend/requirements.txt && cd frontend && npm ci --no-audit --no-fund && npm run build
+    startCommand: cd backend && uvicorn server:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /api/health
+    disk:
+      name: siteforge-data
+      mountPath: /data
+      sizeGB: 1
+    envVars:
+      - key: JWT_SECRET
+        generateValue: true
+      - key: DB_PATH
+        value: /data/siteforge.db
+      - key: TRUST_PROXY
+        value: "1"
+      - key: OPENAI_API_KEY
+        sync: false
+      - key: STRIPE_API_KEY
+        sync: false
+      - key: STRIPE_WEBHOOK_SECRET
+        sync: false
+      - key: GOOGLE_MAPS_API_KEY
+        sync: false
+      - key: RESEND_API_KEY
+        sync: false
+      - key: RESEND_FROM
+        sync: false
+      - key: SENTRY_DSN
+        sync: false

@@ -8,6 +8,7 @@ import SharePanel from "../components/SharePanel.jsx";
 import AiPlanPanel from "../components/AiPlanPanel.jsx";
 import SitePanel from "../components/SitePanel.jsx";
 import TeamPanel from "../components/TeamPanel.jsx";
+import HistoryPanel from "../components/HistoryPanel.jsx";
 import { api } from "../lib/api.js";
 
 const TABS = [
@@ -18,6 +19,7 @@ const TABS = [
   { id: "site", label: "SITE" },
   { id: "team", label: "TEAM" },
   { id: "share", label: "SHARE" },
+  { id: "history", label: "HISTORY" },
 ];
 
 export default function Workspace() {
@@ -32,9 +34,12 @@ export default function Workspace() {
   const [tab, setTab] = useState("plan");
   const [error, setError] = useState("");
   const [status, setStatus] = useState("");
+  const [conflict, setConflict] = useState(null);
   const loadedRef = useRef(false);
   const saveTimer = useRef(null);
   const statusTimer = useRef(null);
+  const baseRef = useRef(null);
+  const skipSaveRef = useRef(false);
 
   const role = project?.role || "owner";
   const canEdit = role !== "viewer";
@@ -48,6 +53,7 @@ export default function Workspace() {
         setPlan(p.plan);
         setSettings(p.settings);
         setMeta({ name: p.name, address: p.address || "" });
+        baseRef.current = p.updated_at;
         loadedRef.current = true;
       })
       .catch((e) => {
@@ -67,31 +73,68 @@ export default function Workspace() {
     async (patch) => {
       setStatus("Saving…");
       try {
-        const updated = await api(`/projects/${id}`, { method: "PUT", body: patch });
+        const updated = await api(`/projects/${id}`, {
+          method: "PUT",
+          body: { ...patch, base_updated_at: baseRef.current },
+        });
         setProject(updated);
+        baseRef.current = updated.updated_at;
         setStatus("Saved");
+        setError("");
         clearTimeout(statusTimer.current);
         statusTimer.current = setTimeout(() => setStatus(""), 1500);
       } catch (e) {
         setStatus("");
-        setError(e.message);
+        if (e.status === 409 && e.detail?.current) {
+          clearTimeout(saveTimer.current);
+          setConflict({ current: e.detail.current, patch });
+          setError(e.message);
+        } else {
+          setError(e.message);
+        }
       }
     },
     [id]
   );
 
+  // Replace the local state with a project object from the server. The next
+  // save effect is skipped because the server already has this state.
+  const applyServerProject = useCallback((p) => {
+    clearTimeout(saveTimer.current);
+    clearTimeout(statusTimer.current);
+    skipSaveRef.current = true;
+    // If the incoming plan matches local state, the save effect may not run.
+    // Clear the flag shortly after so later edits still save.
+    window.setTimeout(() => {
+      skipSaveRef.current = false;
+    }, 500);
+    setProject(p);
+    setPlan(p.plan);
+    setSettings(p.settings);
+    setMeta({ name: p.name, address: p.address || "" });
+    baseRef.current = p.updated_at;
+    setConflict(null);
+    setError("");
+    setStatus("");
+  }, []);
+
   useEffect(() => {
     if (!loadedRef.current || !plan || !settings || !canEdit) return;
+    if (conflict) return;
+    if (skipSaveRef.current) {
+      skipSaveRef.current = false;
+      return;
+    }
     setStatus("Saving…");
     clearTimeout(saveTimer.current);
     saveTimer.current = setTimeout(() => {
       saveNow({ plan, settings });
     }, 800);
     return () => clearTimeout(saveTimer.current);
-  }, [plan, settings, saveNow, canEdit]);
+  }, [plan, settings, saveNow, canEdit, conflict]);
 
   const saveMeta = () => {
-    if (!project || !canEdit) return;
+    if (!project || !canEdit || conflict) return;
     if (meta.name.trim() === project.name && meta.address.trim() === (project.address || ""))
       return;
     if (!meta.name.trim()) {
@@ -100,6 +143,43 @@ export default function Workspace() {
     }
     saveNow({ name: meta.name.trim(), address: meta.address.trim() });
   };
+
+  const loadLatest = () => {
+    if (!conflict?.current) return;
+    applyServerProject(conflict.current);
+  };
+
+  const overwrite = async () => {
+    if (!conflict?.patch) return;
+    const patch = conflict.patch;
+    const base = conflict.current?.updated_at || baseRef.current;
+    setStatus("Saving…");
+    try {
+      const updated = await api(`/projects/${id}`, {
+        method: "PUT",
+        body: { ...patch, base_updated_at: base },
+      });
+      setProject(updated);
+      baseRef.current = updated.updated_at;
+      setConflict(null);
+      setError("");
+      setStatus("Saved");
+      clearTimeout(statusTimer.current);
+      statusTimer.current = setTimeout(() => setStatus(""), 1500);
+    } catch (e) {
+      if (e.status === 409 && e.detail?.current) {
+        setConflict({ current: e.detail.current, patch });
+      } else {
+        setError(e.message);
+      }
+      setStatus("");
+    }
+  };
+
+  const flagConflict = useCallback((current) => {
+    setConflict({ current, patch: null });
+    setError("This project changed since you opened it. Load the latest version, then try again.");
+  }, []);
 
   if (error && !project) {
     return (
@@ -170,7 +250,26 @@ export default function Workspace() {
         {!canEdit && (
           <div className="notice">You have view-only access to this project.</div>
         )}
-        {error && <div className="notice error">{error}</div>}
+        {error && !conflict && <div className="notice error">{error}</div>}
+        {conflict && (
+          <div className="notice error">
+            <div>
+              {error || "This project changed since you opened it. Choose what to keep."}
+            </div>
+            <div className="takeoff-actions">
+              {conflict.current && (
+                <button className="btn btn-primary btn-sm" onClick={loadLatest}>
+                  Load latest version
+                </button>
+              )}
+              {conflict.patch && (
+                <button className="btn btn-ghost btn-sm" onClick={overwrite}>
+                  Save my version anyway
+                </button>
+              )}
+            </div>
+          </div>
+        )}
 
         <div className="tabs">
           {TABS.map((t) => (
@@ -289,11 +388,9 @@ export default function Workspace() {
           <AiPlanPanel
             projectId={id}
             canEdit={canEdit}
-            onApplied={(p) => {
-              setProject(p);
-              setPlan(p.plan);
-              setSettings(p.settings);
-            }}
+            baseUpdatedAt={project.updated_at}
+            onConflict={flagConflict}
+            onApplied={applyServerProject}
           />
         )}
 
@@ -308,6 +405,16 @@ export default function Workspace() {
             project={project}
             canManage={canManage}
             onProject={(updater) => setProject(updater)}
+          />
+        )}
+
+        {tab === "history" && (
+          <HistoryPanel
+            projectId={id}
+            canEdit={canEdit}
+            baseUpdatedAt={project.updated_at}
+            onRestored={applyServerProject}
+            onConflict={flagConflict}
           />
         )}
       </main>

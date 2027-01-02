@@ -15,10 +15,11 @@ import uuid
 from types import SimpleNamespace
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 import integrations
+import rate_limit
 import store
 
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
@@ -34,7 +35,7 @@ class MemberPatchIn(BaseModel):
 
 
 def _app_url() -> str:
-    return (os.environ.get("APP_URL") or "http://localhost:5173").strip().rstrip("/")
+    return integrations.public_app_url()
 
 
 def _member_dict(row: Any) -> dict[str, Any]:
@@ -79,8 +80,16 @@ def build_team_router(ctx: SimpleNamespace) -> APIRouter:
 
     @router.post("/projects/{pid}/members")
     def invite_member(
-        pid: str, payload: MemberInviteIn, user: dict[str, Any] = Depends(get_current_user)
+        pid: str,
+        request: Request,
+        payload: MemberInviteIn,
+        user: dict[str, Any] = Depends(get_current_user),
     ):
+        rate_limit.check(request, "invite", user_id=user["id"])
+        if not user.get("email_verified"):
+            raise HTTPException(
+                403, "Verify your email address before you invite teammates."
+            )
         role = payload.role.strip().lower()
         if role not in store.INVITE_ROLES:
             raise HTTPException(400, "Role must be pm, estimator, or viewer")
@@ -206,6 +215,10 @@ def build_team_router(ctx: SimpleNamespace) -> APIRouter:
 
     @router.post("/invites/{token}/accept")
     def accept_invite(token: str, user: dict[str, Any] = Depends(get_current_user)):
+        if not user.get("email_verified"):
+            raise HTTPException(
+                403, "Verify your email address before you accept an invite."
+            )
         with db_conn() as conn:
             member = conn.execute(
                 "SELECT * FROM project_members WHERE id = ?", (token,)

@@ -38,6 +38,17 @@ def os_environ(name: str) -> str:
     return os.environ.get(name, "")
 
 
+def public_app_url() -> str:
+    """The public web address of the app, with no trailing slash.
+
+    APP_URL wins. Render sets RENDER_EXTERNAL_URL, so a Render deploy works
+    without also setting APP_URL.
+    """
+    return (
+        _env("APP_URL") or _env("RENDER_EXTERNAL_URL") or "http://localhost:5173"
+    ).rstrip("/")
+
+
 # ============================ OpenAI vision ============================
 
 PLAN_PROMPT = """You read a construction floor plan image and return the frame of the building

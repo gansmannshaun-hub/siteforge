@@ -26,11 +26,20 @@ for _key in (
     "STRIPE_API_KEY", "STRIPE_WEBHOOK_SECRET",
     "GOOGLE_MAPS_API_KEY", "GOOGLE_MAPS_SERVER_KEY",
     "RESEND_API_KEY", "RESEND_FROM", "APP_URL",
+    "SENTRY_DSN", "SENTRY_ENVIRONMENT", "RENDER_EXTERNAL_URL", "TRUST_PROXY",
 ):
     os.environ.pop(_key, None)
 
 from fastapi.testclient import TestClient  # noqa: E402
+import rate_limit  # noqa: E402
 import server  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _fresh_rate_limits():
+    rate_limit.reset()
+    yield
+    rate_limit.reset()
 
 
 @pytest.fixture(scope="session")

@@ -18,10 +18,12 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Any, Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 
 import integrations
+import observability
+import rate_limit
 import store
 
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
@@ -224,8 +226,17 @@ def run_daily_digests() -> dict[str, Any]:
                     sent += 1
                 else:
                     skipped += 1
-            except Exception:  # noqa: BLE001 - one bad user must not stop the run
+                    if result.get("error"):
+                        observability.log_error(
+                            "Digest email not sent",
+                            user=u["email"],
+                            error=result.get("error"),
+                        )
+            except Exception as exc:  # noqa: BLE001 - one bad user must not stop the run
                 failed += 1
+                observability.report_exception(
+                    exc, "Digest send failed", user=u["email"]
+                )
     return {
         "sent": sent,
         "skipped": skipped,
@@ -326,9 +337,11 @@ def build_email_router(ctx: SimpleNamespace) -> APIRouter:
 
     @router.post("/test-digest")
     def test_digest(
+        request: Request,
         payload: TestDigestIn = TestDigestIn(),
         user: dict[str, Any] = Depends(get_current_user),
     ):
+        rate_limit.check(request, "test_digest", user_id=user["id"])
         if not integrations.email_configured():
             raise HTTPException(
                 503, "Email is not configured. Set RESEND_API_KEY on the server."

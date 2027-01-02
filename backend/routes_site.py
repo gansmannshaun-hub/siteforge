@@ -6,10 +6,11 @@ import base64
 from types import SimpleNamespace
 from typing import Any, Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 import integrations
+import rate_limit
 import store
 
 
@@ -54,8 +55,12 @@ def build_site_router(ctx: SimpleNamespace) -> APIRouter:
 
     @router.post("/projects/{pid}/site")
     def capture_site(
-        pid: str, payload: SiteCaptureIn, user: dict[str, Any] = Depends(get_current_user)
+        pid: str,
+        request: Request,
+        payload: SiteCaptureIn,
+        user: dict[str, Any] = Depends(get_current_user),
     ):
+        rate_limit.check(request, "site_capture", user_id=user["id"])
         address = (payload.address or "").strip()
         lat, lng = payload.lat, payload.lng
         if lat is None or lng is None:

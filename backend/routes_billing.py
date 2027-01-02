@@ -16,6 +16,9 @@ from pydantic import BaseModel, Field
 
 import billing
 import integrations
+import observability
+import rate_limit
+import store
 
 
 class CheckoutIn(BaseModel):
@@ -23,7 +26,7 @@ class CheckoutIn(BaseModel):
 
 
 def _app_url() -> str:
-    return (os.environ.get("APP_URL") or "http://localhost:5173").strip().rstrip("/")
+    return integrations.public_app_url()
 
 
 def plan_list() -> list[dict[str, Any]]:
@@ -136,8 +139,11 @@ def build_billing_router(ctx: SimpleNamespace) -> APIRouter:
 
     @router.post("/checkout")
     def billing_checkout(
-        payload: CheckoutIn, user: dict[str, Any] = Depends(get_current_user)
+        payload: CheckoutIn,
+        request: Request,
+        user: dict[str, Any] = Depends(get_current_user),
     ) -> dict[str, Any]:
+        rate_limit.check(request, "checkout", user_id=user["id"])
         plan_key = payload.plan_key.strip()
         if plan_key not in billing.PLANS:
             raise HTTPException(400, "Unknown plan")
@@ -245,7 +251,10 @@ def build_billing_router(ctx: SimpleNamespace) -> APIRouter:
         return {"url": session["url"], "session_id": session.get("id")}
 
     @router.post("/portal")
-    def billing_portal(user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+    def billing_portal(
+        request: Request, user: dict[str, Any] = Depends(get_current_user)
+    ) -> dict[str, Any]:
+        rate_limit.check(request, "portal", user_id=user["id"])
         with db_conn() as conn:
             sub = billing.get_subscription(conn, user["id"])
         customer_id = sub.get("stripe_customer_id")
@@ -271,18 +280,78 @@ def build_billing_router(ctx: SimpleNamespace) -> APIRouter:
                 503, "Stripe webhooks are not configured. Set STRIPE_WEBHOOK_SECRET on the server."
             )
         payload = await request.body()
-        event = integrations.stripe_verify_webhook(
-            payload, request.headers.get("Stripe-Signature", ""), secret
-        )
+        try:
+            event = integrations.stripe_verify_webhook(
+                payload, request.headers.get("Stripe-Signature", ""), secret
+            )
+        except HTTPException as exc:
+            observability.log_error(
+                "Stripe webhook rejected",
+                status=exc.status_code,
+                reason=str(exc.detail)[:200],
+            )
+            raise
         etype = event.get("type") or ""
+        event_id = str(event.get("id") or "").strip()
         obj = ((event.get("data") or {}).get("object")) or {}
-        if etype in (
+        supported = etype in (
             "customer.subscription.created",
             "customer.subscription.updated",
             "customer.subscription.deleted",
-        ) and isinstance(obj, dict):
+        )
+
+        if event_id:
             with db_conn() as conn:
-                _apply_subscription_event(conn, obj)
+                seen = conn.execute(
+                    "SELECT status FROM stripe_events WHERE id = ?", (event_id,)
+                ).fetchone()
+            if seen is not None and seen["status"] == "processed":
+                observability.log_info(
+                    "Stripe webhook duplicate ignored",
+                    event_id=event_id,
+                    type=etype,
+                )
+                return {"received": True, "duplicate": True}
+
+        if supported and isinstance(obj, dict):
+            try:
+                with db_conn() as conn:
+                    _apply_subscription_event(conn, obj)
+            except Exception as exc:  # noqa: BLE001 - Stripe must see a failure and retry
+                observability.report_exception(
+                    exc,
+                    "Stripe webhook processing failed",
+                    event_id=event_id,
+                    type=etype,
+                )
+                if event_id:
+                    with db_conn() as conn:
+                        conn.execute(
+                            "INSERT INTO stripe_events (id, type, status, received_at) "
+                            "VALUES (?,?,?,?) ON CONFLICT(id) DO UPDATE SET "
+                            "status = excluded.status, received_at = excluded.received_at",
+                            (event_id, etype, "failed", store.now_iso()),
+                        )
+                raise HTTPException(
+                    500, "Webhook processing failed. Stripe will retry."
+                )
+        else:
+            observability.log_info(
+                "Stripe webhook event ignored", event_id=event_id, type=etype
+            )
+
+        if event_id:
+            with db_conn() as conn:
+                conn.execute(
+                    "INSERT INTO stripe_events (id, type, status, received_at) "
+                    "VALUES (?,?,?,?) ON CONFLICT(id) DO UPDATE SET "
+                    "status = excluded.status, type = excluded.type, "
+                    "received_at = excluded.received_at",
+                    (event_id, etype, "processed", store.now_iso()),
+                )
+        observability.log_info(
+            "Stripe webhook processed", event_id=event_id, type=etype
+        )
         return {"received": True}
 
     return router

@@ -1,7 +1,8 @@
 """AI plan vision routes.
 
-A user uploads a floor plan image. The vision model returns the building
-footprint and the interior walls. The user can apply the result to the plan.
+A user uploads a floor plan image or PDF. The vision model returns the
+building footprint and the interior walls. The user can apply the result
+to the plan.
 """
 from __future__ import annotations
 
@@ -11,13 +12,14 @@ import json
 import math
 import uuid
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 import billing
 import integrations
+import rate_limit
 import store
 
 ALLOWED_MEDIA = {
@@ -25,14 +27,47 @@ ALLOWED_MEDIA = {
     "image/jpeg": "image/jpeg",
     "image/jpg": "image/jpeg",
     "image/webp": "image/webp",
+    "application/pdf": "application/pdf",
 }
 MAX_IMAGE_BYTES = 8 * 1024 * 1024
+MAX_PDF_BYTES = 15 * 1024 * 1024
 
 
 class DocumentIn(BaseModel):
     filename: str = Field(min_length=1, max_length=200)
     media_type: str = Field(min_length=3, max_length=60)
     image_base64: str = Field(min_length=16)
+
+
+class ApplyIn(BaseModel):
+    base_updated_at: Optional[str] = None
+
+
+def _pdf_first_page_png(raw_bytes: bytes) -> bytes:
+    """Turn the first page of a PDF into a PNG image. No network call."""
+    try:
+        import pymupdf
+    except ImportError:
+        raise HTTPException(
+            503, "PDF support is not installed. Install pymupdf on the server."
+        )
+    try:
+        doc = pymupdf.open(stream=raw_bytes, filetype="pdf")
+    except Exception:
+        raise HTTPException(400, "The PDF file could not be read")
+    try:
+        if doc.page_count == 0:
+            raise HTTPException(400, "The PDF has no pages")
+        page = doc[0]
+        width = float(page.rect.width) or 1.0
+        zoom = max(1.0, min(3.0, 1600.0 / width))
+        pix = page.get_pixmap(matrix=pymupdf.Matrix(zoom, zoom), alpha=False)
+        png = pix.tobytes("png")
+    finally:
+        doc.close()
+    if not png:
+        raise HTTPException(400, "The PDF page could not be converted to an image")
+    return png
 
 
 def _num(value: Any) -> float | None:
@@ -142,18 +177,26 @@ def build_ai_router(ctx: SimpleNamespace) -> APIRouter:
 
     @router.post("/projects/{pid}/documents")
     def upload_document(
-        pid: str, payload: DocumentIn, user: dict[str, Any] = Depends(get_current_user)
+        pid: str,
+        request: Request,
+        payload: DocumentIn,
+        user: dict[str, Any] = Depends(get_current_user),
     ):
+        rate_limit.check(request, "ai_upload", user_id=user["id"])
         media_type = ALLOWED_MEDIA.get(payload.media_type.strip().lower())
         if media_type is None:
-            raise HTTPException(400, "Upload a PNG, JPG, or WebP plan image")
+            raise HTTPException(400, "Upload a PNG, JPG, WebP, or PDF plan file")
         try:
             raw_bytes = base64.b64decode(payload.image_base64, validate=True)
         except (binascii.Error, ValueError):
-            raise HTTPException(400, "The image data is not valid base64")
+            raise HTTPException(400, "The file data is not valid base64")
         if not raw_bytes:
-            raise HTTPException(400, "The image file is empty")
-        if len(raw_bytes) > MAX_IMAGE_BYTES:
+            raise HTTPException(400, "The file is empty")
+        is_pdf = media_type == "application/pdf"
+        max_bytes = MAX_PDF_BYTES if is_pdf else MAX_IMAGE_BYTES
+        if len(raw_bytes) > max_bytes:
+            if is_pdf:
+                raise HTTPException(400, "The PDF is too large (max 15 MB)")
             raise HTTPException(400, "The image is too large (max 8 MB)")
 
         with db_conn() as conn:
@@ -161,7 +204,21 @@ def build_ai_router(ctx: SimpleNamespace) -> APIRouter:
             billing.check_ai_quota(conn, user)
             owner_id = row["user_id"]
 
-        result = integrations.analyze_plan_image(payload.image_base64, media_type)
+        if is_pdf:
+            png = _pdf_first_page_png(raw_bytes)
+            if len(png) > MAX_IMAGE_BYTES:
+                raise HTTPException(
+                    400,
+                    "The first PDF page is too large after conversion. "
+                    "Export a smaller image instead.",
+                )
+            image_b64 = base64.b64encode(png).decode("ascii")
+            ai_media_type = "image/png"
+        else:
+            image_b64 = payload.image_base64
+            ai_media_type = media_type
+
+        result = integrations.analyze_plan_image(image_b64, ai_media_type)
         layout = normalize_layout(result)
 
         doc_id = str(uuid.uuid4())
@@ -198,10 +255,25 @@ def build_ai_router(ctx: SimpleNamespace) -> APIRouter:
 
     @router.post("/projects/{pid}/documents/{doc_id}/apply")
     def apply_document(
-        pid: str, doc_id: str, user: dict[str, Any] = Depends(get_current_user)
+        pid: str,
+        doc_id: str,
+        payload: ApplyIn = ApplyIn(),
+        user: dict[str, Any] = Depends(get_current_user),
     ):
         with db_conn() as conn:
-            _, role = store.get_project_row(conn, pid, user, store.EDIT_ROLES)
+            row, role = store.get_project_row(conn, pid, user, store.EDIT_ROLES)
+            if (
+                payload.base_updated_at is not None
+                and payload.base_updated_at != row["updated_at"]
+            ):
+                raise HTTPException(
+                    409,
+                    detail={
+                        "message": "This project changed since you opened it. "
+                        "Reload the latest version before you save.",
+                        "current": ctx.project_to_dict(row, role),
+                    },
+                )
             doc = conn.execute(
                 "SELECT * FROM documents WHERE id = ? AND project_id = ?", (doc_id, pid)
             ).fetchone()
@@ -209,6 +281,13 @@ def build_ai_router(ctx: SimpleNamespace) -> APIRouter:
                 raise HTTPException(404, "Document not found")
             layout = json.loads(doc["layout"])
             plan = ctx.clean_plan(layout)
+            store.save_plan_version(
+                conn,
+                row,
+                f"Before AI plan apply ({doc['filename']})",
+                user["email"],
+                actor_id=user["id"],
+            )
             now = ctx.now_iso()
             conn.execute(
                 "UPDATE projects SET plan = ?, updated_at = ? WHERE id = ?",
