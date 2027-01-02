@@ -29,6 +29,8 @@ jobs:
           done
           echo "$BUNDLE_SHA256  /tmp/sf-local.bundle" | sha256sum -c -
           git fetch /tmp/sf-local.bundle "refs/heads/main:refs/remotes/local/main"
-          git merge --allow-unrelated-histories -X theirs --no-edit refs/remotes/local/main
+          git merge --allow-unrelated-histories -X theirs --no-commit refs/remotes/local/main
+          git checkout origin/main -- .github/workflows/ci.yml .github/workflows/sync-history.yml
+          git commit --no-edit
           git log --oneline --graph -12
           git push origin main
