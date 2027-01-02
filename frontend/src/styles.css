@@ -533,6 +533,28 @@ a {
   color: var(--accent);
 }
 
+@media (max-width: 640px) {
+  /* On a phone the title gets its own full-width row, so it is not cut off. */
+  .ws-head {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .title-input {
+    order: 3;
+    flex: 1 1 100%;
+    min-width: 0;
+    font-size: 1.5rem;
+    padding-left: 0;
+    padding-right: 0;
+  }
+
+  .save-status {
+    margin-left: auto;
+    min-width: 0;
+  }
+}
+
 .ws-address {
   margin: 8px 0 18px 0;
   padding-left: 0;
