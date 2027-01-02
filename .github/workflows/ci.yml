@@ -1,3 +1,4 @@
+# SiteForge CI: API tests and frontend lint, tests, build.
 name: CI
 
 on:
