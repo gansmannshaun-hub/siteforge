@@ -1,4 +1,5 @@
 # SiteForge CI: API tests and frontend lint, tests, build.
+# Runs on every push, including visual polish fixes.
 name: CI
 
 on:
