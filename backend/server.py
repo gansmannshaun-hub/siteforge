@@ -92,6 +92,18 @@ DEFAULT_PRICES: dict[str, float] = {
     "trim": 3.20,        # per linear foot
 }
 
+LAYER_IDS = (
+    "excavation",
+    "foundation",
+    "plumbing",
+    "electrical",
+    "framing",
+    "insulation",
+    "drywall",
+    "exterior",
+    "roofing",
+)
+
 
 # ============================ Database ============================
 
@@ -256,6 +268,34 @@ def clean_settings(raw: dict[str, Any], current: dict[str, Any]) -> dict[str, An
             if not HEX_RE.match(c):
                 raise HTTPException(400, f"{key} must be a hex color like #aabbcc")
             s[key] = c.lower()
+    if "layers" in raw and raw["layers"] is not None:
+        if not isinstance(raw["layers"], dict):
+            raise HTTPException(400, "layers must be an object")
+        merged = dict(s.get("layers") or {})
+        for lid, val in raw["layers"].items():
+            if lid not in LAYER_IDS:
+                continue
+            if not isinstance(val, dict):
+                raise HTTPException(400, "Each layer must be an object")
+            cur = dict(merged.get(lid) or {})
+            if "visible" in val:
+                if not isinstance(val["visible"], bool):
+                    raise HTTPException(400, f"Layer {lid} visible must be true or false")
+                cur["visible"] = val["visible"]
+            if "color" in val:
+                c = str(val["color"]).strip()
+                if not HEX_RE.match(c):
+                    raise HTTPException(
+                        400, f"Layer {lid} color must be a hex color like #aabbcc"
+                    )
+                cur["color"] = c.lower()
+            if "material" in val:
+                m = str(val["material"]).strip().lower()
+                if not re.fullmatch(r"[a-z0-9_]{1,40}", m):
+                    raise HTTPException(400, f"Layer {lid} material name is not valid")
+                cur["material"] = m
+            merged[lid] = cur
+        s["layers"] = merged
     if "prices" in raw and raw["prices"] is not None:
         if not isinstance(raw["prices"], dict):
             raise HTTPException(400, "prices must be an object")

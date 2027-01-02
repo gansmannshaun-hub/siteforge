@@ -1,10 +1,18 @@
 import { useEffect, useRef, useState } from "react";
 import { clamp, fmtFtIn, snap, wallLength } from "../lib/plan.js";
+import { LAYERS, patternFor } from "../lib/layers.js";
+import SvgPattern from "./SvgPattern.jsx";
 
 const PAD = 4;
 const uid = () => `w_${Math.random().toString(36).slice(2, 9)}`;
 
-export default function PlanEditor({ plan, onChange, readOnly = false }) {
+export default function PlanEditor({
+  plan,
+  onChange,
+  readOnly = false,
+  settings = null,
+  layers = null,
+}) {
   const [tool, setTool] = useState("draw");
   const [selectedId, setSelectedId] = useState(null);
   const [draft, setDraft] = useState(null);
@@ -23,6 +31,46 @@ export default function PlanEditor({ plan, onChange, readOnly = false }) {
   const W = plan.width_ft;
   const D = plan.depth_ft;
   const walls = plan.interior_walls || [];
+  const layerOn = (id) => Boolean(layers && layers[id] && layers[id].visible);
+  const pat = (id) => `url(#pat-${id})`;
+
+  // Roof lines shown on the plan when the roofing layer is on.
+  const roofType = settings?.roof_type || "gable";
+  let roofLines = [];
+  if (roofType === "flat") {
+    roofLines = [
+      [2, 2, W - 2, 2],
+      [W - 2, 2, W - 2, D - 2],
+      [W - 2, D - 2, 2, D - 2],
+      [2, D - 2, 2, 2],
+    ];
+  } else if (roofType === "hip") {
+    const cx = W / 2;
+    const cy = D / 2;
+    if (W >= D) {
+      const hr = Math.max(0, (W - D) / 2);
+      roofLines = [
+        [0, 0, cx - hr, cy],
+        [W, 0, cx + hr, cy],
+        [W, D, cx + hr, cy],
+        [0, D, cx - hr, cy],
+        [cx - hr, cy, cx + hr, cy],
+      ];
+    } else {
+      const hr = Math.max(0, (D - W) / 2);
+      roofLines = [
+        [0, 0, cx, cy - hr],
+        [W, 0, cx, cy - hr],
+        [W, D, cx, cy + hr],
+        [0, D, cx, cy + hr],
+        [cx, cy - hr, cx, cy + hr],
+      ];
+    }
+  } else if (W >= D) {
+    roofLines = [[0, D / 2, W, D / 2]];
+  } else {
+    roofLines = [[W / 2, 0, W / 2, D]];
+  }
 
   useEffect(() => {
     setDims({ w: String(plan.width_ft), d: String(plan.depth_ft) });
@@ -333,6 +381,16 @@ export default function PlanEditor({ plan, onChange, readOnly = false }) {
                 strokeWidth="0.07"
               />
             </pattern>
+            {layers &&
+              LAYERS.filter((def) => layerOn(def.id)).map((def) => (
+                <SvgPattern
+                  key={def.id}
+                  id={`pat-${def.id}`}
+                  patternId={patternFor(def.id, layers[def.id].material)}
+                  color={layers[def.id].color}
+                  tile={def.id === "excavation" || def.id === "roofing" ? 3 : 2.2}
+                />
+              ))}
           </defs>
 
           <rect
@@ -354,6 +412,230 @@ export default function PlanEditor({ plan, onChange, readOnly = false }) {
             strokeWidth="0.55"
             pointerEvents="none"
           />
+
+          {/* Building layers, drawn under the editable walls */}
+          {layerOn("excavation") && (
+            <rect
+              x={-3}
+              y={-3}
+              width={W + 6}
+              height={D + 6}
+              fill="none"
+              stroke={pat("excavation")}
+              strokeWidth="2.6"
+              strokeDasharray="1.4 0.7"
+              pointerEvents="none"
+            />
+          )}
+          {layerOn("foundation") && (
+            <rect
+              x={-0.45}
+              y={-0.45}
+              width={W + 0.9}
+              height={D + 0.9}
+              fill="none"
+              stroke={pat("foundation")}
+              strokeWidth="0.9"
+              pointerEvents="none"
+            />
+          )}
+          {layerOn("exterior") && (
+            <rect
+              x={0.1}
+              y={0.1}
+              width={W - 0.2}
+              height={D - 0.2}
+              fill="none"
+              stroke={pat("exterior")}
+              strokeWidth="0.7"
+              pointerEvents="none"
+            />
+          )}
+          {layerOn("drywall") && (
+            <g pointerEvents="none">
+              <rect
+                x={0.52}
+                y={0.52}
+                width={W - 1.04}
+                height={D - 1.04}
+                fill="none"
+                stroke={pat("drywall")}
+                strokeWidth="0.34"
+              />
+              {walls.map((w) => (
+                <line
+                  key={`dw-${w.id}`}
+                  x1={w.x1}
+                  y1={w.y1}
+                  x2={w.x2}
+                  y2={w.y2}
+                  stroke={pat("drywall")}
+                  strokeWidth="0.42"
+                  strokeLinecap="round"
+                />
+              ))}
+            </g>
+          )}
+          {layerOn("insulation") && (
+            <g pointerEvents="none">
+              <rect
+                x={0.3}
+                y={0.3}
+                width={W - 0.6}
+                height={D - 0.6}
+                fill="none"
+                stroke={pat("insulation")}
+                strokeWidth="0.3"
+              />
+              {walls.map((w) => (
+                <line
+                  key={`in-${w.id}`}
+                  x1={w.x1}
+                  y1={w.y1}
+                  x2={w.x2}
+                  y2={w.y2}
+                  stroke={pat("insulation")}
+                  strokeWidth="0.3"
+                  strokeLinecap="round"
+                />
+              ))}
+            </g>
+          )}
+          {layerOn("framing") && (
+            <g pointerEvents="none">
+              <rect
+                x={0.05}
+                y={0.05}
+                width={W - 0.1}
+                height={D - 0.1}
+                fill="none"
+                stroke={pat("framing")}
+                strokeWidth="0.62"
+              />
+              {walls.map((w) => (
+                <line
+                  key={`fr-${w.id}`}
+                  x1={w.x1}
+                  y1={w.y1}
+                  x2={w.x2}
+                  y2={w.y2}
+                  stroke={pat("framing")}
+                  strokeWidth="0.5"
+                  strokeLinecap="round"
+                />
+              ))}
+            </g>
+          )}
+          {layerOn("plumbing") && (
+            <g pointerEvents="none" fill="none">
+              <line
+                x1={W * 0.25}
+                y1={1}
+                x2={W * 0.25}
+                y2={D - 1}
+                stroke={pat("plumbing")}
+                strokeWidth="0.62"
+                strokeLinecap="round"
+              />
+              <line
+                x1={1}
+                y1={D * 0.3}
+                x2={W - 1}
+                y2={D * 0.3}
+                stroke={pat("plumbing")}
+                strokeWidth="0.62"
+                strokeLinecap="round"
+              />
+              <line
+                x1={W * 0.25}
+                y1={D * 0.66}
+                x2={W * 0.72}
+                y2={D * 0.66}
+                stroke={pat("plumbing")}
+                strokeWidth="0.5"
+                strokeLinecap="round"
+              />
+              <line
+                x1={W * 0.72}
+                y1={D * 0.2}
+                x2={W * 0.72}
+                y2={D * 0.66}
+                stroke={pat("plumbing")}
+                strokeWidth="0.5"
+                strokeLinecap="round"
+              />
+              <circle
+                cx={W * 0.25}
+                cy={D * 0.3}
+                r="0.85"
+                fill={pat("plumbing")}
+                stroke={layers.plumbing.color}
+                strokeWidth="0.1"
+              />
+              <circle
+                cx={W * 0.72}
+                cy={D * 0.66}
+                r="0.7"
+                fill={pat("plumbing")}
+                stroke={layers.plumbing.color}
+                strokeWidth="0.1"
+              />
+            </g>
+          )}
+          {layerOn("electrical") && (
+            <g pointerEvents="none">
+              <line
+                x1={1}
+                y1={D * 0.5}
+                x2={W - 1}
+                y2={D * 0.5}
+                stroke={pat("electrical")}
+                strokeWidth="0.36"
+                strokeLinecap="round"
+              />
+              <line
+                x1={W * 0.5}
+                y1={1}
+                x2={W * 0.5}
+                y2={D - 1}
+                stroke={pat("electrical")}
+                strokeWidth="0.36"
+                strokeLinecap="round"
+              />
+              <rect
+                x={W - 2}
+                y={D * 0.22}
+                width="1.3"
+                height="1.8"
+                fill={pat("electrical")}
+                stroke={layers.electrical.color}
+                strokeWidth="0.12"
+              />
+            </g>
+          )}
+          {layerOn("roofing") && (
+            <g pointerEvents="none" fill="none">
+              <rect
+                x={-0.6}
+                y={-0.6}
+                width={W + 1.2}
+                height={D + 1.2}
+                stroke={pat("roofing")}
+                strokeWidth="0.9"
+              />
+              {roofLines.map(([x1, y1, x2, y2], i) => (
+                <line
+                  key={`rf-${i}`}
+                  x1={x1}
+                  y1={y1}
+                  x2={x2}
+                  y2={y2}
+                  stroke={pat("roofing")}
+                  strokeWidth="0.62"
+                />
+              ))}
+            </g>
+          )}
 
           <text x={W / 2} y={-1.2} textAnchor="middle" className="plan-ext-dim">
             {fmtFtIn(W)}
