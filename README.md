@@ -140,8 +140,17 @@ paid instance type.
    and copy the signing secret to `STRIPE_WEBHOOK_SECRET`.
 
 Render sets `JWT_SECRET` for you. The disk does not make backups by itself.
-Run `backend/scripts/backup_db.py` on a schedule and copy the backup folder
-to storage outside the server:
+`render.yaml` turns on `BACKUP_ENABLED=1` with `BACKUP_DIR=/data/backups`, so
+the web service makes one copy a day at 03:00 UTC (Render cron jobs cannot
+mount the disk). Each copy is a consistent SQLite snapshot checked with
+`integrity_check`. The newest 14 copies are kept (`BACKUP_KEEP` changes
+that, `BACKUP_HOUR_UTC` moves the hour).
+
+Render also keeps daily disk snapshots for 7 days on paid plans. For a copy
+the server disk cannot lose, copy `/data/backups` to storage outside Render
+(for example with `rclone` or `aws s3 sync`).
+
+To make a copy by hand:
 
 ```bash
 cd backend
@@ -149,8 +158,18 @@ DB_PATH=/data/siteforge.db BACKUP_DIR=/data/backups \
   .venv/bin/python scripts/backup_db.py
 ```
 
-It makes a consistent copy, checks it with SQLite `integrity_check`, and
-keeps the newest 14 copies (`BACKUP_KEEP` changes that).
+To restore a copy, stop the web service, then run one of:
+
+```bash
+cd backend
+DB_PATH=/data/siteforge.db .venv/bin/python scripts/restore_db.py --latest
+DB_PATH=/data/siteforge.db .venv/bin/python scripts/restore_db.py /data/backups/siteforge-20270102-030000.db
+```
+
+The restore checks the backup first and saves the current database as
+`siteforge.before-restore-<stamp>.db` in the same folder. Start the service
+again after the restore. The API tests cover the backup, rotation, and
+restore steps with a temporary database.
 
 ## Run the API tests
 
@@ -217,7 +236,8 @@ siteforge/
 │   ├── routes_site.py     site capture and clear
 │   ├── routes_billing.py  plans, checkout, portal, webhook
 │   ├── routes_email.py    digest preview, test, settings, scheduler
-│   ├── scripts/           stripe_smoke.py, backup_db.py
+│   ├── backup.py          daily database backup, restore, rotation
+│   ├── scripts/           stripe_smoke.py, backup_db.py, restore_db.py
 │   ├── requirements.txt
 │   └── .env.example
 ├── render.yaml            Render blueprint (web app + disk)

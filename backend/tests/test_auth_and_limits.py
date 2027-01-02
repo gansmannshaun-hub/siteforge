@@ -4,6 +4,7 @@ import re
 import uuid
 
 import integrations
+import rate_limit
 
 
 def _token_from(html_body, path):
@@ -251,3 +252,28 @@ def test_rate_limits_return_429(client, monkeypatch):
         },
     )
     assert r.status_code == 429
+
+
+def test_trust_proxy_uses_forwarded_client_ip(client, monkeypatch):
+    monkeypatch.setenv("RATE_LIMIT_LOGIN", "2/300")
+    bad = {"email": "proxy@example.com", "password": "WrongPass123!"}
+
+    # Without TRUST_PROXY, X-Forwarded-For is ignored. All calls share one count.
+    monkeypatch.delenv("TRUST_PROXY", raising=False)
+    for ip in ("203.0.113.9", "203.0.113.10"):
+        r = client.post("/api/auth/login", json=bad, headers={"X-Forwarded-For": ip})
+        assert r.status_code == 401
+    r = client.post("/api/auth/login", json=bad, headers={"X-Forwarded-For": "203.0.113.11"})
+    assert r.status_code == 429
+
+    # Behind a proxy, each forwarded address has its own count.
+    rate_limit.reset()
+    monkeypatch.setenv("TRUST_PROXY", "1")
+    for _ in range(2):
+        r = client.post("/api/auth/login", json=bad, headers={"X-Forwarded-For": "203.0.113.9"})
+        assert r.status_code == 401
+    r = client.post("/api/auth/login", json=bad, headers={"X-Forwarded-For": "203.0.113.9"})
+    assert r.status_code == 429
+    assert "Retry-After" in r.headers
+    r = client.post("/api/auth/login", json=bad, headers={"X-Forwarded-For": "203.0.113.10"})
+    assert r.status_code == 401

@@ -35,6 +35,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+import backup
 import billing
 import integrations
 import observability
@@ -400,10 +401,12 @@ def compute_takeoff(plan: dict[str, Any], settings: dict[str, Any]) -> dict[str,
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     routes_email.start_digest_scheduler()
+    backup.start_backup_scheduler(DB_PATH)
     try:
         yield
     finally:
         routes_email.stop_digest_scheduler()
+        backup.stop_backup_scheduler()
 
 
 app = FastAPI(title="SiteForge API", version="0.1.0", lifespan=lifespan)

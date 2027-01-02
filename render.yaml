@@ -26,6 +26,10 @@ services:
         value: /data/siteforge.db
       - key: TRUST_PROXY
         value: "1"
+      - key: BACKUP_ENABLED
+        value: "1"
+      - key: BACKUP_DIR
+        value: /data/backups
       - key: OPENAI_API_KEY
         sync: false
       - key: STRIPE_API_KEY
