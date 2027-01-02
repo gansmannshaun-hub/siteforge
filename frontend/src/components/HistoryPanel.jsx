@@ -33,6 +33,14 @@ export default function HistoryPanel({
     load();
   }, [load, syncKey]);
 
+  // The By column shows the user. Keep the version label short.
+  const versionTitle = (v) => {
+    const suffix = v.user_email ? ` by ${v.user_email}` : "";
+    return suffix && v.label.endsWith(suffix)
+      ? v.label.slice(0, -suffix.length)
+      : v.label;
+  };
+
   const restore = async (version) => {
     setError("");
     setNotice("");
@@ -89,7 +97,7 @@ export default function HistoryPanel({
               <tbody>
                 {versions.map((v) => (
                   <tr key={v.id}>
-                    <td>{v.label}</td>
+                    <td>{versionTitle(v)}</td>
                     <td className="muted">{v.user_email}</td>
                     <td>
                       {fmtFtIn(v.plan.width_ft)} × {fmtFtIn(v.plan.depth_ft)}

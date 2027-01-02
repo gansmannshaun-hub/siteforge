@@ -624,7 +624,7 @@ def update_project(
                 409,
                 detail={
                     "message": "This project changed since you opened it. "
-                    "Reload the latest version before you save.",
+                    "Load the latest version before you save.",
                     "current": project_to_dict(row, role),
                 },
             )

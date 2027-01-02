@@ -117,6 +117,26 @@ a {
   margin: 0 4px;
 }
 
+@media (max-width: 640px) {
+  .topbar {
+    padding: 10px 14px;
+    gap: 8px;
+  }
+
+  .topnav {
+    gap: 6px;
+  }
+
+  .topnav .btn-sm {
+    padding: 6px 8px;
+    letter-spacing: 0.08em;
+  }
+
+  .user-name {
+    display: none;
+  }
+}
+
 /* ---------- Buttons ---------- */
 
 .btn {
@@ -218,6 +238,36 @@ a {
 
 .input:focus {
   border-color: var(--accent);
+}
+
+.input[type="file"] {
+  padding: 8px 10px;
+  color: var(--muted);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.input[type="file"]:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+.input[type="file"]::file-selector-button {
+  margin-right: 12px;
+  padding: 6px 12px;
+  border: 1px solid #333;
+  background: #16181c;
+  color: var(--text);
+  font-family: "IBM Plex Mono", monospace;
+  font-size: 10px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  cursor: pointer;
+}
+
+.input[type="file"]::file-selector-button:hover:not(:disabled) {
+  border-color: #555;
+  background: #1c1f24;
 }
 
 .input-sm {
@@ -361,6 +411,7 @@ a {
 .auth-wrap {
   display: flex;
   justify-content: center;
+  align-items: flex-start;
   padding-top: 56px;
   padding-bottom: 80px;
 }
@@ -373,6 +424,14 @@ a {
 .auth-card h1 {
   font-size: 2.4rem;
   margin: 10px 0 22px;
+}
+
+.auth-lead {
+  margin: 0 0 18px;
+}
+
+.auth-card > .btn {
+  width: 100%;
 }
 
 .auth-switch {
@@ -498,6 +557,8 @@ a {
   border-bottom: 1px solid var(--border);
   margin-bottom: 20px;
   overflow-x: auto;
+  scrollbar-width: thin;
+  scrollbar-color: #333 transparent;
 }
 
 .tab {
@@ -673,6 +734,8 @@ a {
   overflow-x: auto;
   border: 1px solid var(--border);
   background: var(--surface);
+  scrollbar-width: thin;
+  scrollbar-color: #333 transparent;
 }
 
 .table {
@@ -793,6 +856,11 @@ a {
 
 .panel-note {
   margin-top: 12px;
+}
+
+.file-name {
+  text-transform: none;
+  letter-spacing: 0.04em;
 }
 
 .ai-upload-row {

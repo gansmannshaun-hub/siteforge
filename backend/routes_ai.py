@@ -270,7 +270,7 @@ def build_ai_router(ctx: SimpleNamespace) -> APIRouter:
                     409,
                     detail={
                         "message": "This project changed since you opened it. "
-                        "Reload the latest version before you save.",
+                        "Load the latest version before you save.",
                         "current": ctx.project_to_dict(row, role),
                     },
                 )

@@ -80,7 +80,7 @@ export default function Auth() {
           <div className="mono accent">{kicker}</div>
           <h1 className="serif">{heading}</h1>
           {mode === "forgot" && (
-            <p className="muted">
+            <p className="muted auth-lead">
               Enter your email address. We will send you a link to choose a new
               password.
             </p>
@@ -160,7 +160,7 @@ export default function Auth() {
           </div>
           {mode === "login" && (
             <div className="auth-switch">
-              <button className="link-btn mono muted" onClick={() => switchMode("forgot")}>
+              <button className="link-btn" onClick={() => switchMode("forgot")}>
                 Forgot password?
               </button>
             </div>

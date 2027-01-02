@@ -32,7 +32,11 @@ export default function ResetPassword() {
       });
       setDone(true);
     } catch (err) {
-      setError(err.message);
+      setError(
+        err.status === 422
+          ? "This reset link is invalid or has expired."
+          : err.message
+      );
     } finally {
       setBusy(false);
     }
@@ -47,7 +51,10 @@ export default function ResetPassword() {
           <h1 className="serif">Choose a new password</h1>
           {!token ? (
             <>
-              <div className="notice error">This reset link has no token.</div>
+              <div className="notice error">
+                This reset link is incomplete. Open the link in your email
+                again.
+              </div>
               <Link to="/signin" className="btn btn-primary btn-lg">
                 Back to sign in
               </Link>
