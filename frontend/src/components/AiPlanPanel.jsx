@@ -35,6 +35,7 @@ export default function AiPlanPanel({
   projectId,
   canEdit,
   baseUpdatedAt,
+  syncKey,
   onApplied,
   onConflict,
 }) {
@@ -58,6 +59,11 @@ export default function AiPlanPanel({
     setError("");
     load();
   }, [load]);
+
+  useEffect(() => {
+    // A newer project version was loaded. Clear any conflict error.
+    setError("");
+  }, [syncKey]);
 
   const upload = async (file) => {
     if (!file) return;

@@ -7,7 +7,7 @@ which variable to set. No key is ever written in the code.
 Services:
   - OpenAI vision (OPENAI_API_KEY, OPENAI_MODEL, OPENAI_BASE_URL)
   - Google Maps (GOOGLE_MAPS_API_KEY) - geocode, satellite image
-  - Resend email (RESEND_API_KEY, RESEND_FROM)
+  - Resend email (RESEND_API_KEY, RESEND_FROM, RESEND_BASE_URL)
   - Stripe billing (STRIPE_API_KEY, STRIPE_WEBHOOK_SECRET)
 """
 from __future__ import annotations
@@ -251,10 +251,11 @@ def send_email(to: str, subject: str, html_body: str) -> dict[str, Any]:
     key = _env("RESEND_API_KEY")
     if not key:
         return {"sent": False, "error": "Email service is not configured"}
+    base = _env("RESEND_BASE_URL", "https://api.resend.com").rstrip("/")
     try:
         with httpx.Client(timeout=20) as client:
             r = client.post(
-                "https://api.resend.com/emails",
+                f"{base}/emails",
                 headers={"Authorization": f"Bearer {key}"},
                 json={
                     "from": email_sender(),

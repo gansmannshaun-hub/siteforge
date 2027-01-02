@@ -75,7 +75,7 @@ in the code.
 | `STRIPE_API_KEY` | Stripe Checkout and the customer portal. Use a secret key (`sk_test_...` or `sk_live_...`). |
 | `STRIPE_WEBHOOK_SECRET` | Stripe webhook signature checks. Point a Stripe webhook at `/api/billing/webhook` for subscription events. |
 | `GOOGLE_MAPS_API_KEY` | Geocoding and Static Maps (satellite image) for site capture. |
-| `RESEND_API_KEY` | Email digests and invite emails. `RESEND_FROM` sets the sender. `DIGEST_HOUR_UTC` defaults to 8. |
+| `RESEND_API_KEY` | Email digests, invites, verification, and password resets. `RESEND_FROM` sets the sender. `RESEND_BASE_URL` overrides the Resend API address for tests. `DIGEST_HOUR_UTC` defaults to 8. |
 | `APP_URL` | Public web address of the app, used in invite links, verification and reset links, and in Stripe Checkout and portal redirects. On Render, `RENDER_EXTERNAL_URL` is used when `APP_URL` is empty. Defaults to `http://localhost:5173`. |
 | `SENTRY_DSN` | Error alerts. Sends unhandled errors and failed Stripe webhook data to Sentry. `SENTRY_ENVIRONMENT` defaults to `production`. Without a DSN, errors go to the server log as JSON lines. |
 | `TRUST_PROXY` | Set to `1` behind a proxy such as Render. Rate limits then use the client address from `X-Forwarded-For`. |
