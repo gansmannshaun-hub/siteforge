@@ -6,6 +6,7 @@ export default function HistoryPanel({
   projectId,
   canEdit,
   baseUpdatedAt,
+  syncKey,
   onRestored,
   onConflict,
 }) {
@@ -27,8 +28,10 @@ export default function HistoryPanel({
   }, [projectId]);
 
   useEffect(() => {
+    // Reload when the parent loads a newer version (for example after a conflict).
+    setError("");
     load();
-  }, [load]);
+  }, [load, syncKey]);
 
   const restore = async (version) => {
     setError("");

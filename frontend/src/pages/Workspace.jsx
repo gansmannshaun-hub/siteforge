@@ -35,6 +35,7 @@ export default function Workspace() {
   const [error, setError] = useState("");
   const [status, setStatus] = useState("");
   const [conflict, setConflict] = useState(null);
+  const [syncKey, setSyncKey] = useState(0);
   const loadedRef = useRef(false);
   const saveTimer = useRef(null);
   const statusTimer = useRef(null);
@@ -49,6 +50,11 @@ export default function Workspace() {
     api("/auth/me").then(setUser).catch(() => {});
     api(`/projects/${id}`)
       .then((p) => {
+        // The server already has this state. Do not save it back on load.
+        skipSaveRef.current = true;
+        window.setTimeout(() => {
+          skipSaveRef.current = false;
+        }, 500);
         setProject(p);
         setPlan(p.plan);
         setSettings(p.settings);
@@ -116,6 +122,7 @@ export default function Workspace() {
     setConflict(null);
     setError("");
     setStatus("");
+    setSyncKey((k) => k + 1);
   }, []);
 
   useEffect(() => {
@@ -389,6 +396,7 @@ export default function Workspace() {
             projectId={id}
             canEdit={canEdit}
             baseUpdatedAt={project.updated_at}
+            syncKey={syncKey}
             onConflict={flagConflict}
             onApplied={applyServerProject}
           />
@@ -413,6 +421,7 @@ export default function Workspace() {
             projectId={id}
             canEdit={canEdit}
             baseUpdatedAt={project.updated_at}
+            syncKey={syncKey}
             onRestored={applyServerProject}
             onConflict={flagConflict}
           />
